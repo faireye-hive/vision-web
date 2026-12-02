@@ -61,7 +61,7 @@ export interface NavigationContextType {
   openContentFilterModal: () => void;
   feedScrollPositionRef: React.MutableRefObject<number>;
   saveScrollPosition: () => void;
-  restoreScrollPosition: () => void;
+  restoreScrollPosition: (delay?: number) => () => void;
   goBack: () => void;
   feedLayoutMode: FeedLayoutMode;
   setFeedLayoutMode: (mode: FeedLayoutMode) => void;
@@ -114,6 +114,7 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
 
   const [communitySubTopic, setCommunitySubTopic] = useState<string>('');
   const feedScrollPositionRef = useRef<number>(0);
+  const scrollRestoreTimerRef = useRef<number | undefined>(undefined);
   const selectedPostRef = useRef<HivePost | null>(null);
   const routeRequestRef = useRef(0);
   const activeNavRef = useRef<NavTab>(activeNav);
@@ -409,15 +410,20 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
     return release;
   }, [location.pathname, location.search, location.state, currentUser?.username]);
 
+  const resetScrollPosition = useCallback(() => {
+    window.clearTimeout(scrollRestoreTimerRef.current);
+    feedScrollPositionRef.current = 0;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
+
   // Navigation handlers
   const openFeedSection = useCallback((section: FeedSection) => {
     const target = feedPath(section);
     if (section === feedSection && location.pathname === '/feed' && `${location.pathname}${location.search}` === target) return;
     setFeedAuthor(null);
-    feedScrollPositionRef.current = 0;
     navigate(target);
-    window.scrollTo({ top: 0 });
-  }, [feedSection, location.pathname, location.search, navigate]);
+    resetScrollPosition();
+  }, [feedSection, location.pathname, location.search, navigate, resetScrollPosition]);
 
   const handleNavChange = useCallback((tab: NavTab) => {
     setShowStatsModal(false);
@@ -432,10 +438,12 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
       tagRef.current = '';
       setFeedSection(DEFAULT_FEED_SECTION);
       navigate(feedPath(DEFAULT_FEED_SECTION));
+      resetScrollPosition();
     } else if (tab === 'discover') {
       setTagState('');
       tagRef.current = '';
       navigate('/discover');
+      resetScrollPosition();
     } else if (tab === 'shorts') {
       navigate('/shorts');
     } else if (tab === 'communities') {
@@ -444,7 +452,7 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
       setStandalonePage('explore');
       navigate('/communities');
     }
-  }, [navigate]);
+  }, [navigate, resetScrollPosition]);
 
   const openCommunity = useCallback((communityName: string) => {
     const clean = communityName.trim().toLowerCase();
@@ -455,10 +463,9 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
     setStandalonePage(null);
     setSelectedPost(null);
     setCommunitySubTopic('');
-    feedScrollPositionRef.current = 0;
     navigate(communityPath(clean), { state: { communityLanding: true } });
-    window.scrollTo({ top: 0 });
-  }, [navigate]);
+    resetScrollPosition();
+  }, [navigate, resetScrollPosition]);
 
   const openStandalonePage = useCallback((page: StandalonePage, user?: string) => {
     setStandalonePage(page);
@@ -530,14 +537,18 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
   }, [openStandalonePage]);
 
   const saveScrollPosition = useCallback(() => {
+    window.clearTimeout(scrollRestoreTimerRef.current);
     feedScrollPositionRef.current = window.scrollY;
   }, []);
 
-  const restoreScrollPosition = useCallback(() => {
-    // Small delay to ensure the DOM has settled after closing post
-    setTimeout(() => {
-      window.scrollTo({ top: feedScrollPositionRef.current, behavior: 'auto' });
-    }, 50);
+  const restoreScrollPosition = useCallback((delay = 50) => {
+    window.clearTimeout(scrollRestoreTimerRef.current);
+    const top = feedScrollPositionRef.current;
+    const timer = window.setTimeout(() => {
+      window.scrollTo({ top, behavior: 'instant' });
+    }, delay);
+    scrollRestoreTimerRef.current = timer;
+    return () => window.clearTimeout(timer);
   }, []);
 
   const handleSelectPost = useCallback((post: HivePost, pushHistory = true, jumpToComments = false, preserveStandalonePage?: StandalonePage) => {

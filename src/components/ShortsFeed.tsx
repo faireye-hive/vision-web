@@ -50,8 +50,12 @@ import {
 import { ShortsSource } from '../hooks/useShortsWordFilter';
 import { ShortsFilterDrawer } from './ShortsFilterDrawer';
 import { MobileShortsTagsModal } from './MobileShortsTagsModal';
-import { processShortsTags, getFavoriteTags, saveFavoriteTags } from '../utils/shortsNoiseFilter';
-import { ShieldAlert, Loader2, Camera, Star } from 'lucide-react';
+import { getFavoriteTags, saveFavoriteTags } from '../utils/shortsNoiseFilter';
+import { ShieldAlert, Loader2, Camera } from 'lucide-react';
+
+const sourceButtonClass = 'flex flex-none min-h-[42px] items-center justify-center gap-1.5 rounded-md px-1 py-2 text-xs font-semibold transition-colors sm:px-3 sm:text-sm';
+const activeSourceClass = 'bg-neutral-200 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100';
+const idleSourceClass = 'text-slate-600 hover:bg-neutral-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-neutral-900 dark:hover:text-white';
 
 interface ShortsFeedProps {
   currentUser: CurrentUser | null;
@@ -313,16 +317,6 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       return next;
     });
   }, []);
-
-  // Mobile quick top tags (filtered by anti-noise heuristic with pinned tags prioritized)
-  const cleanTopTags = useMemo(() => {
-    const { cleanTags } = processShortsTags(localHashtags, {
-      hideSpam: true,
-      blockedWords,
-      favoriteTags
-    });
-    return cleanTags.slice(0, 18);
-  }, [localHashtags, blockedWords, favoriteTags]);
 
   // Mobile swipe gesture to open filter drawer from the right edge
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -888,7 +882,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
           isNavbarVisible ? 'translate-y-0 opacity-100 pointer-events-auto' : '-translate-y-full opacity-0 pointer-events-none'
         }`}
       >
-        <div className="w-full min-w-0 overflow-x-auto scrollbar-none bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl p-1 sm:p-1.5 border border-slate-200/80 dark:border-slate-800 shadow-sm flex items-center justify-start gap-1 sm:gap-1.5">
+        <div className="w-full min-w-0 overflow-x-auto scrollbar-none bg-white/95 dark:bg-slate-900/95 backdrop-blur-md py-1 border-y border-slate-200/80 dark:border-slate-800 shadow-sm flex items-center justify-start gap-1 sm:gap-1.5 sm:rounded-xl sm:border-x sm:p-1.5">
           <button
             type="button"
             id="shorts-nav-all-btn"
@@ -896,11 +890,8 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               if (onSelectTag) onSelectTag('');
               if (onSourceChange) onSourceChange('all');
             }}
-            className={`flex-none flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-1 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
-              source === 'all'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
-            }`}
+            aria-pressed={source === 'all'}
+            className={`${sourceButtonClass} ${source === 'all' ? activeSourceClass : idleSourceClass}`}
           >
             <Compass className="shorts-source-nav-icon w-3.5 h-3.5" />
             <span>{t('shorts.discover')}</span>
@@ -917,11 +908,8 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               if (onSelectTag) onSelectTag('');
               if (onSourceChange) onSourceChange('following');
             }}
-            className={`flex-none flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-1 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
-              source === 'following'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
-            }`}
+            aria-pressed={source === 'following'}
+            className={`${sourceButtonClass} ${source === 'following' ? activeSourceClass : idleSourceClass}`}
           >
             <Users className="shorts-source-nav-icon w-3.5 h-3.5" />
             <span>{t('shorts.following')}</span>
@@ -934,11 +922,8 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               if (onSelectTag) onSelectTag('');
               if (onSourceChange) onSourceChange('hot');
             }}
-            className={`flex-none flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-1 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
-              source === 'hot'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
-            }`}
+            aria-pressed={source === 'hot'}
+            className={`${sourceButtonClass} ${source === 'hot' ? activeSourceClass : idleSourceClass}`}
           >
             <Flame className="shorts-source-nav-icon w-3.5 h-3.5" />
             <span>{t('shorts.hot')}</span>
@@ -955,11 +940,8 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               if (onSelectTag) onSelectTag('');
               if (onSourceChange) onSourceChange('replies');
             }}
-            className={`flex-none flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-1 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
-              source === 'replies'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
-            }`}
+            aria-pressed={source === 'replies'}
+            className={`${sourceButtonClass} ${source === 'replies' ? activeSourceClass : idleSourceClass}`}
           >
             <Reply className="shorts-source-nav-icon w-3.5 h-3.5" />
             <span>{t('shorts.replies')}</span>
@@ -971,12 +953,12 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
             id="shorts-nav-filter-btn"
             onClick={() => setIsFilterDrawerOpen(true)}
             aria-label={t('shorts.filters')}
-            className={`flex h-[42px] w-[42px] flex-none items-center justify-center gap-1.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
+            className={`flex h-[42px] w-[42px] flex-none items-center justify-center gap-1.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
               isFilterDrawerOpen
-                ? 'bg-blue-600 text-white shadow-xs'
+                ? activeSourceClass
                 : (blockedWords.length > 0 || blockedAuthors.length > 0 || (hiddenCount > 0 && filterEnabled))
                 ? 'text-blue-600 dark:text-blue-400 bg-blue-50/80 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+                : idleSourceClass
             }`}
             title={t('shorts.filtersTitle')}
           >
@@ -987,52 +969,6 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
             )}
           </button>
         </div>
-
-        {/* ================= MOBILE CLEAN TAGS CAROUSEL (WITH ANTI-NOISE FILTER) ================= */}
-        {cleanTopTags.length > 0 && (
-          <div className="mt-2 flex items-center gap-1.5 overflow-x-auto rounded-xl border border-slate-200/70 bg-white/80 px-2 py-1.5 shadow-xs backdrop-blur-md scrollbar-none dark:border-slate-800 dark:bg-slate-900/80">
-            {/* Open Full Tags Modal Button */}
-            <button
-              type="button"
-              onClick={() => setIsTagsModalOpen(true)}
-              className="flex-shrink-0 flex items-center gap-1.5 min-h-7 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-50/90 dark:bg-blue-950/70 border border-blue-200/80 dark:border-blue-900/60 hover:bg-blue-100 dark:hover:bg-blue-900/80 transition cursor-pointer"
-              title="Browse all tags with anti-noise filter"
-            >
-              <Hash className="w-3 h-3 text-blue-500" />
-              <span>{t('shorts.topics')}</span>
-            </button>
-
-            {/* Clean, Non-Spam Tags */}
-            {cleanTopTags.map(({ tag, isFavorite }) => {
-              const isSelected = selectedTag.toLowerCase().replace(/^#/, '') === tag.toLowerCase();
-              return (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => {
-                    if (onSelectTag) onSelectTag(isSelected ? '' : tag);
-                  }}
-                  className={`flex-shrink-0 flex items-center gap-1.5 min-h-7 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
-                    isSelected
-                      ? 'bg-blue-600 text-white shadow-2xs font-bold'
-                      : isFavorite
-                      ? 'bg-amber-50/90 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-900/60 hover:bg-amber-100'
-                      : 'bg-slate-100/90 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:text-blue-600 dark:hover:text-blue-400'
-                  }`}
-                  title={isFavorite ? `Pinned topic #${tag}` : `Filter by #${tag}`}
-                >
-                  {isFavorite ? (
-                    <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-500" />
-                  ) : (
-                    <span className="opacity-70">#</span>
-                  )}
-                  <span>{tag}</span>
-                </button>
-              );
-            })}
-
-          </div>
-        )}
       </nav>
 
       {(source === 'following' || source === 'replies') && (
@@ -1274,45 +1210,41 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
         )}
       </div>
 
-      {/* Floating Action Button (FAB) for Quick Snap - hidden when viewing a short */}
       {!isViewingDetail && (
-        <button
-          type="button"
-          id="shorts-fab-compose-btn"
-          onClick={() => {
-            setShowComposerModal(true);
-          }}
-          className="shorts-mobile-floating-control fixed right-6 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-blue-600 text-white shadow-xl shadow-blue-600/25 transition hover:scale-105 hover:bg-blue-700 active:scale-95 group cursor-pointer"
-          title={t('shorts.writeSnapTitle')}
-        >
-          <Plus className="h-6 w-6 transition-transform group-hover:rotate-90" />
-        </button>
-      )}
+        <div className="shorts-mobile-floating-control pointer-events-none fixed right-6 z-40 flex flex-col items-end gap-2">
+          <button
+            type="button"
+            id="shorts-fab-compose-btn"
+            onClick={() => setShowComposerModal(true)}
+            className="group pointer-events-auto flex h-14 w-14 items-center justify-center rounded-full bg-blue-600 text-white shadow-xl shadow-blue-600/25 transition hover:scale-105 hover:bg-blue-700 active:scale-95"
+            title={t('shorts.writeSnapTitle')}
+          >
+            <Plus className="h-6 w-6 transition-transform group-hover:rotate-90" />
+          </button>
 
-      {/* ================= MOBILE FLOATING TAGS PILL ================= */}
-      {!isViewingDetail && (
-        <button
-          type="button"
-          id="shorts-mobile-floating-tags"
-          onClick={() => setIsTagsModalOpen(true)}
-          className="shorts-mobile-floating-control lg:hidden fixed left-5 z-40 flex h-10 items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/95 px-3 text-xs font-semibold text-slate-800 shadow-lg backdrop-blur-md transition active:scale-95 dark:border-slate-800 dark:bg-slate-900/95 dark:text-slate-100"
-          title={t('shorts.browseTags')}
-        >
-          <Hash className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-          <span className="max-w-[110px] truncate">{selectedTag ? `#${selectedTag}` : t('shorts.tags')}</span>
-          {selectedTag && (
-            <span
-              onClick={(e) => {
-                e.stopPropagation();
-                if (onSelectTag) onSelectTag('');
-              }}
-              className="ml-0.5 text-slate-400 hover:text-rose-500 font-black p-0.5"
-              title={t('shorts.clearTag')}
-            >
-              &times;
-            </span>
-          )}
-        </button>
+          <button
+            type="button"
+            id="shorts-mobile-floating-tags"
+            onClick={() => setIsTagsModalOpen(true)}
+            className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/95 px-3 text-xs font-semibold text-slate-800 shadow-lg backdrop-blur-md transition active:scale-95 dark:border-slate-800 dark:bg-slate-900/95 dark:text-slate-100 lg:hidden"
+            title={t('shorts.browseTags')}
+          >
+            <Hash className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span className="max-w-[110px] truncate">{selectedTag ? `#${selectedTag}` : t('shorts.tags')}</span>
+            {selectedTag && (
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectTag?.('');
+                }}
+                className="ml-0.5 text-slate-400 hover:text-rose-500 font-black p-0.5"
+                title={t('shorts.clearTag')}
+              >
+                &times;
+              </span>
+            )}
+          </button>
+        </div>
       )}
 
       {/* ================= MOBILE QUICK SNAP MODAL ================= */}

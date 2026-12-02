@@ -1,8 +1,8 @@
 import { SavedListsProvider } from './context/SavedListsContext';
 import { SavedListsPicker } from './components/SavedListsPicker';
 import { BlacklistFlairProvider } from './context/BlacklistFlairContext';
-import React, { Suspense, lazy, useState, useEffect, useCallback } from 'react';
-import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
+import { BrowserRouter, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { BookmarksProvider } from './context/BookmarksContext';
 import { ContentFilterProvider, useContentFilter } from './context/ContentFilterContext';
@@ -58,6 +58,7 @@ function RouteFallback() {
 function NebulosaApp() {
   const location = useLocation();
   const navigate = useNavigate();
+  const navigationType = useNavigationType();
   const { currentUser, login, logout, joinedCommunities, toggleJoinCommunity, followingUsersList } = useAuth();
   const [communityPosts, setCommunityPosts] = useState<HivePost[]>([]);
   const [discoverPosts, setDiscoverPosts] = useState<HivePost[]>([]);
@@ -138,6 +139,7 @@ function NebulosaApp() {
   const isCommunityPage = location.pathname.startsWith('/c/');
   const isCommunityPostOpen = activeNav === 'communities' && Boolean(selectedPost) && !standalonePage;
   const isProfilePostOpen = Boolean(profileReaderAppearance && selectedPost && standalonePage === 'profile');
+  const isShortsRoute = location.pathname === '/shorts' || location.pathname.startsWith('/shorts/@');
   const isHivePostOpenInShorts = activeNav === 'shorts' && location.pathname.startsWith('/post/') && Boolean(selectedPost) && !standalonePage;
   const isPostReading = Boolean(selectedPost && !standalonePage &&
     (activeNav !== 'shorts' || isHivePostOpenInShorts || isProfilePostOpen) &&
@@ -181,18 +183,15 @@ function NebulosaApp() {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  // Scroll restoration when closing a post. Shorts keeps its own offset:
-  // this global restore is 0 for that tab and was pulling the list back to the top.
-  // Community landings start at their header; closing a post restores its own offset.
+  const hadOpenPost = useRef(false);
   useEffect(() => {
-    if (activeNav === 'shorts' || isCommunityPage) return;
-    if (!selectedPost && !standalonePage) {
-      const timer = setTimeout(() => {
-        restoreScrollPosition();
-      }, 100);
-      return () => clearTimeout(timer);
+    const returnedFromPost = hadOpenPost.current && !selectedPost;
+    hadOpenPost.current = Boolean(selectedPost);
+    // The reader's close handler restores its own scroll. Handle browser Back here.
+    if (returnedFromPost && navigationType === 'POP' && !standalonePage && activeNav !== 'shorts' && !isCommunityPage) {
+      return restoreScrollPosition(150);
     }
-  }, [selectedPost, standalonePage, restoreScrollPosition, activeNav, isCommunityPage]);
+  }, [selectedPost, standalonePage, restoreScrollPosition, activeNav, isCommunityPage, navigationType]);
 
   return (
     <div className="app-shell min-h-screen flex flex-col bg-transparent text-[var(--reading-text,#1e293b)] transition-colors duration-200">
@@ -225,7 +224,9 @@ function NebulosaApp() {
       />
 
       {/* Main Container with safe bottom padding for mobile bar */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-1 pt-[5px] pb-[calc(var(--mobile-bottom-nav-clearance)+1.5rem)] sm:px-6 md:pb-6">
+      <main className={`flex-1 max-w-[1440px] w-full mx-auto pb-[calc(var(--mobile-bottom-nav-clearance)+1.5rem)] sm:px-6 md:pb-6 ${
+        isShortsRoute ? 'sm:pt-[5px]' : 'px-1 pt-[5px]'
+      }`}>
         <Suspense fallback={<RouteFallback />}>
         {/* ================= STANDALONE PAGES ================= */}
         {isCommunityPage && <CommunityPage key={location.pathname} />}

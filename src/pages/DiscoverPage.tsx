@@ -976,7 +976,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
                   <div
                     key={postKey(post)}
                     id={postDomId(post, postIndex)}
-                    className="discover_post_item_wrapper relative transition duration-200 hover:-translate-y-0.5"
+                    className="discover_post_item_wrapper relative"
                   >
                     <PostCard
                       post={post}
@@ -994,7 +994,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
                   <div
                     key={postKey(post)}
                     id={postDomId(post, postIndex)}
-                    className="discover_post_item_wrapper relative transition duration-200 hover:-translate-y-0.5"
+                    className="discover_post_item_wrapper relative"
                   >
                     <GalleryPostCard
                       post={post}
@@ -1014,7 +1014,7 @@ export const DiscoverPage: React.FC<DiscoverPageProps> = ({
                 <div
                   key={postKey(post)}
                   id={postDomId(post, postIndex)}
-                  className="discover_post_item_wrapper relative transition duration-200 hover:-translate-y-0.5"
+                  className="discover_post_item_wrapper relative"
                 >
                   <PostCard
                     post={post}

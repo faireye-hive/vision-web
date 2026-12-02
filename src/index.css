@@ -3,7 +3,9 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 html {
-  --mobile-bottom-nav-clearance: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+  --mobile-bottom-nav-height: 3.75rem;
+  --mobile-bottom-nav-clearance: calc(var(--mobile-bottom-nav-height) + 1px + env(safe-area-inset-bottom, 0px));
+  --mobile-bottom-nav-offset: var(--mobile-bottom-nav-clearance);
   font-size: var(--reading-font-size, 16px);
   font-family: var(--reading-font-family, 'Google Sans Flex', 'Helvetica', 'Source Serif Pro', 'Arial', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
 }
@@ -89,6 +91,18 @@ html.dark [class~="dark:border-slate-700/50"] { border-color: rgb(52 58 61 / 0.5
 html.dark [class~="dark:border-slate-700/60"] { border-color: rgb(52 58 61 / 0.6) !important; }
 html.dark [class~="dark:border-slate-700/70"] { border-color: rgb(52 58 61 / 0.7) !important; }
 html.dark [class~="dark:border-slate-700/80"] { border-color: rgb(52 58 61 / 0.8) !important; }
+
+@media (hover: hover) {
+  .discover_post_card:hover {
+    background-color: #fafafa;
+    border-color: #dedede;
+  }
+
+  html.dark .discover_post_card:hover {
+    background-color: #111111;
+    border-color: #303030;
+  }
+}
 
 /* Custom scrollbars */
 ::-webkit-scrollbar {
@@ -984,7 +998,7 @@ html.dark .scam-alert-comment .comment-scam-link {
 
 /* ================= SHORTS BOTTOM COMPOSER DOCKING ================= */
 .shorts-bottom-composer {
-  bottom: var(--mobile-bottom-nav-clearance);
+  bottom: var(--mobile-bottom-nav-offset);
 }
 
 @media (min-width: 768px) {
@@ -1009,7 +1023,20 @@ html.dark .scam-alert-comment .comment-scam-link {
 
 /* Keep floating Shorts actions above the fixed mobile tab bar. */
 .shorts-mobile-floating-control {
-  bottom: calc(var(--mobile-bottom-nav-clearance) + 0.75rem);
+  bottom: calc(var(--mobile-bottom-nav-offset) + 0.75rem);
+}
+
+@media (width < 48rem) {
+  .app-shell:has(#mobile-bottom-bar[data-collapsed]) {
+    --mobile-bottom-nav-offset: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+@media (width < 48rem) and (prefers-reduced-motion: no-preference) {
+  .shorts-bottom-composer,
+  .shorts-mobile-floating-control {
+    transition: bottom 200ms ease;
+  }
 }
 
 @media (max-width: 380px) {

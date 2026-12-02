@@ -57,7 +57,7 @@ function linkifyHashtags(html: string): string {
       button.type = 'button';
       button.dataset.snapTag = match[2];
       button.title = `Filter Shorts by #${match[2]}`;
-      button.className = 'font-semibold text-blue-600 hover:underline dark:text-blue-400';
+      button.className = 'max-w-full rounded-md px-1 py-0.5 font-medium text-sky-700 no-underline [overflow-wrap:anywhere] transition-colors hover:bg-neutral-100 active:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-500 dark:text-sky-300 dark:hover:bg-neutral-800 dark:active:bg-neutral-700';
       button.textContent = `#${match[2]}`;
       fragment.append(button);
       cursor = tagEnd;
