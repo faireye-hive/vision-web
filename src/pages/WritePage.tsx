@@ -666,8 +666,7 @@ export const WritePage: React.FC<WritePageProps> = ({
 
   return (
     <div id="write-page" className="w-full max-w-full mx-auto pb-12 animate-in fade-in duration-150">
-      {/* Sticky Header */}
-      <header className="sticky top-16 z-20 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md p-2.5 sm:px-4 sm:py-3 mb-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3">
+      <header className="bg-white/95 dark:bg-slate-950/95 backdrop-blur-md p-2.5 sm:px-4 sm:py-3 mb-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3 lg:sticky lg:top-16 lg:z-20">
         <div className="flex items-center gap-3">
           <button
             type="button"

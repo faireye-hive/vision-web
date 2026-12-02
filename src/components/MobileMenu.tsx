@@ -9,7 +9,7 @@ import type { LucideIcon } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import type { CurrentUser } from '../services/keychain';
 import { requestLogin } from '../utils/authEvents';
-import { getHiveAvatarUrl } from '../utils/hiveAvatar';
+import { getHiveAvatarUrl, getProxiedHiveAvatarUrl } from '../utils/hiveAvatar';
 import { handleImageFallback } from '../utils/imageFallback';
 import { NsfwPreference } from './NsfwGate';
 import { UiLanguagePicker } from './UiLanguagePicker';
@@ -132,8 +132,9 @@ export function MobileMenu({
               className={`${row} gap-3 py-3 disabled:cursor-default`}
             >
               <img
-                src={currentUser.avatar}
+                src={getProxiedHiveAvatarUrl(currentUser.avatar, currentUser.username, 'small')}
                 alt=""
+                referrerPolicy="no-referrer"
                 onError={(event) => handleImageFallback(event, getHiveAvatarUrl(currentUser.username, 'small'))}
                 className="size-10 shrink-0 rounded-full bg-slate-100 object-cover dark:bg-slate-800"
               />

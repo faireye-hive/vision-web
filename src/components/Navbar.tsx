@@ -1,6 +1,6 @@
 import type { SortOption } from '../context/NavigationContext';
 import { handleImageFallback } from '../utils/imageFallback';
-import { getHiveAvatarUrl } from '../utils/hiveAvatar';
+import { getHiveAvatarUrl, getProxiedHiveAvatarUrl } from '../utils/hiveAvatar';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Menu,
@@ -666,8 +666,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                 >
                   <div className="relative">
                     <img
-                      src={currentUser.avatar}
+                      src={getProxiedHiveAvatarUrl(currentUser.avatar, currentUser.username, 'small')}
                       alt={currentUser.username}
+                      referrerPolicy="no-referrer"
                       className={`w-7 h-7 object-cover rounded-full border shadow-2xs ${
                         unreadNotificationsCount > 0 ? 'border-rose-300 ring-1 ring-rose-400' : 'border-gray-100 dark:border-slate-700 ring-1 ring-black/5'
                       }`}

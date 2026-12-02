@@ -169,6 +169,30 @@ describe('page data caching', () => {
     expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 
+  it('keeps following profile targets and display names safe for rendering', async () => {
+    const { getAllFollowingWithDetails, apiCache } = await import('./hiveApi');
+    const fetchMock = vi.fn(async (_url, init) => {
+      const { method, params } = JSON.parse(init.body);
+      if (method !== 'condenser_api.get_following') expect(params).toEqual([['bob', 'constructor']]);
+      const result = method === 'condenser_api.get_following'
+        ? [{ following: 'bob' }, { following: 'constructor' }, { following: 'invalid/name' }]
+        : [{ name: 'bob', posting_json_metadata: JSON.stringify({ profile: { name: { text: 'Bob' } } }) }];
+      return { ok: true, json: async () => ({ result }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const creators = await getAllFollowingWithDetails('alice');
+    expect(creators.map(creator => creator.username)).toEqual(['bob', 'constructor']);
+    expect(creators[0].name).toBeUndefined();
+
+    apiCache.set('following_details:alice:1000', [
+      { username: 'bob', name: '<strong>Bob</strong>' },
+      { username: 'invalid/name' }
+    ]);
+    await expect(getAllFollowingWithDetails('alice')).resolves.toEqual([
+      { username: 'bob', name: '<strong>Bob</strong>' }
+    ]);
+  });
+
   it('keeps valid account posts on an RPC failure rather than caching a fake empty feed', async () => {
     const { getAccountPosts, apiCache, CACHE_TTL } = await import('./hiveApi');
     const posts = [{ author: 'alice', permlink: 'post', body: 'Full article' }];

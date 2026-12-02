@@ -4,7 +4,7 @@ import { Activity, Bell, Bookmark, ChevronDown, ChevronRight, Compass, Layers, L
 import { useBlacklistFlair } from '../context/BlacklistFlairContext';
 import { useI18n } from '../i18n/I18nContext';
 import { CurrentUser } from '../services/keychain';
-import { getHiveAvatarUrl } from '../utils/hiveAvatar';
+import { getHiveAvatarUrl, getProxiedHiveAvatarUrl } from '../utils/hiveAvatar';
 import { handleImageFallback } from '../utils/imageFallback';
 import { UiLanguagePicker } from './UiLanguagePicker';
 import { NsfwPreference } from './NsfwGate';
@@ -52,7 +52,13 @@ export function DesktopAccountMenu({ user, unreadCount, nodePing, isDark, onClos
       className="absolute end-0 z-50 mt-2 flex max-h-[calc(100dvh-5rem)] w-[22rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 text-slate-900 shadow-xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
     >
       <button ref={profileRef} type="button" onClick={() => activate(onOpenProfile)} title={t('menu.viewProfile')} className={`${row} shrink-0 gap-3 px-2 py-2`}>
-        <img src={user.avatar} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover bg-slate-100 dark:bg-slate-800" onError={(event) => handleImageFallback(event, getHiveAvatarUrl(user.username))} />
+        <img
+          src={getProxiedHiveAvatarUrl(user.avatar, user.username)}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="h-9 w-9 shrink-0 rounded-full object-cover bg-slate-100 dark:bg-slate-800"
+          onError={(event) => handleImageFallback(event, getHiveAvatarUrl(user.username))}
+        />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-base font-normal tracking-[0.03em] text-slate-800 dark:text-slate-100">@{user.username}</span>
           <span className="mt-0.5 flex items-center gap-1 text-sm font-normal tracking-[0.03em] text-slate-600 dark:text-slate-400"><ShieldCheck className="h-4 w-4" />{user.isDemo ? t('menu.demo') : t('menu.keychain')}</span>
