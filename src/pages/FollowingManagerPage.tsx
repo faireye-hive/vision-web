@@ -1,4 +1,5 @@
 import { handleImageFallback } from '../utils/imageFallback';
+import { getProxiedHiveAvatarUrl } from '../utils/hiveAvatar';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ArrowLeft,
@@ -21,8 +22,7 @@ import {
 import {
   FollowedCreatorInfo,
   getAllFollowingWithDetails,
-  calculateReputation,
-  getHiveAvatarUrl
+  calculateReputation
 } from '../services/hiveApi';
 import { KeychainService, CurrentUser } from '../services/keychain';
 
@@ -693,8 +693,10 @@ export const FollowingManagerPage: React.FC<FollowingManagerPageProps> = ({
 
                     <div className="relative flex-shrink-0">
                       <img
-                        src={creator.avatarUrl || getHiveAvatarUrl(creator.username, 'small')}
+                        src={getProxiedHiveAvatarUrl(creator.avatarUrl, creator.username, 'small')}
                         alt={creator.username}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
                         className="w-11 h-11 rounded-full object-cover bg-gray-100 dark:bg-slate-800 border border-gray-100 dark:border-slate-700"
                         onError={handleImageFallback}
                       />

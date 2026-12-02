@@ -1,6 +1,7 @@
 import { NsfwGate } from './NsfwGate';
 import { isNsfwContent } from '../utils/nsfw';
 import { handleImageFallback } from '../utils/imageFallback';
+import { getProxiedHiveAvatarUrl } from '../utils/hiveAvatar';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Search, User, Users, Hash, ArrowRight, Clock, X, Loader2, Sparkles } from 'lucide-react';
 import { lookupCreatorsWithPreview, CreatorPreview, listCommunities, HiveCommunity } from '../services/hiveApi';
@@ -240,10 +241,11 @@ export const SearchPreviewPopover: React.FC<SearchPreviewPopoverProps> = ({
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <img
-                    src={creator.avatarUrl}
+                    src={getProxiedHiveAvatarUrl(creator.avatarUrl, creator.name, 'small')}
                     alt={creator.name}
+                    referrerPolicy="no-referrer"
                     className="w-7 h-7 rounded-full bg-gray-200 dark:bg-slate-700 object-cover flex-shrink-0 border border-gray-100 dark:border-slate-700"
-                    onError={(event) => handleImageFallback(event, `https://images.hive.blog/u/${creator.name}/avatar/small`)}
+                    onError={handleImageFallback}
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">

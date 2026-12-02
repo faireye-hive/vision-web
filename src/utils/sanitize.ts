@@ -59,8 +59,21 @@ export function isAllowedImageHost(url: string): boolean {
   }
 }
 
-export function getSafeImageUrl(url: string | null, options?: { width?: number }): string | null {
+export function getSafeImageUrl(url: string | null, options?: { width?: number; requireProxy?: boolean }): string | null {
   if (!url || !isAllowedImageHost(url)) return null;
+  if (options?.requireProxy) {
+    const parsed = new URL(url);
+    if (parsed.username || parsed.password || parsed.port) return null;
+
+    const sourceUrl = parsed.hostname === 'wsrv.nl' ? getValidatedProxySource(url) : parsed.href;
+    if (!sourceUrl) return null;
+    const source = new URL(sourceUrl);
+    if (source.username || source.password || source.port) return null;
+    source.hash = '';
+
+    const params = new URLSearchParams({ url: source.href, w: String(options.width ?? 800), output: 'webp' });
+    return `https://wsrv.nl/?${params.toString()}`;
+  }
   // 3Speak's own image service already serves optimized WebP posters. Sending
   // these through a second image proxy has caused broken video thumbnails.
   try {

@@ -1063,9 +1063,11 @@ export async function getAccountMentions(
   }
 }
 
-/**
- * Fetch all accounts followed by a user along with their activity / last post status
- */
+function isFollowingAccountName(name: unknown): name is string {
+  return typeof name === 'string' && /^[a-z][a-z0-9.-]{2,15}$/.test(name);
+}
+
+/** Fetch followed accounts with their activity and last post status. */
 export async function getAllFollowingWithDetails(
   account: string,
   maxAccounts: number = 1000,
@@ -1073,10 +1075,14 @@ export async function getAllFollowingWithDetails(
 ): Promise<FollowedCreatorInfo[]> {
   const cleaned = account.replace(/^@/, '').trim().toLowerCase();
   if (!cleaned) return [];
-  return fetchWithCache(`following_details:${cleaned}:${maxAccounts}`, () => fetchFollowingDetails(cleaned, maxAccounts), {
+  const creators = await fetchWithCache(`following_details:${cleaned}:${maxAccounts}`, () => fetchFollowingDetails(cleaned, maxAccounts), {
     ttl: CACHE_TTL.ACCOUNT,
     forceRefresh
   });
+  return creators.filter(creator => isFollowingAccountName(creator?.username)).map(creator => ({
+    ...creator,
+    name: typeof creator.name === 'string' ? creator.name : undefined
+  }));
 }
 
 /** Drop derived feeds too, so a follow/unfollow cannot revive the old list. */
@@ -1102,7 +1108,7 @@ async function fetchFollowingDetails(cleaned: string, maxAccounts: number): Prom
       break;
     }
 
-    const users = result.map(r => r.following);
+    const users = result.map(r => r?.following);
     // If we provided currentStart, the first element is currentStart itself
     const newUsers = currentStart ? users.slice(1) : users;
 
@@ -1111,20 +1117,21 @@ async function fetchFollowingDetails(cleaned: string, maxAccounts: number): Prom
     }
 
     for (const u of newUsers) {
-      if (!allUsernames.includes(u)) {
+      if (isFollowingAccountName(u) && !allUsernames.includes(u)) {
         allUsernames.push(u);
       }
     }
 
-    if (users.length < batchLimit) {
+    const nextStart = users[users.length - 1];
+    if (users.length < batchLimit || !isFollowingAccountName(nextStart) || nextStart === currentStart) {
       hasMore = false;
     } else {
-      currentStart = users[users.length - 1];
+      currentStart = nextStart;
     }
   }
 
   // Now fetch account data in chunks of 50 to get last_post, reputation, profile
-  const detailsMap: Record<string, FollowedCreatorInfo> = {};
+  const detailsMap = new Map<string, FollowedCreatorInfo>();
   const chunkSize = 50;
   const now = Date.now();
   const SIX_MONTHS_MS = 180 * 24 * 60 * 60 * 1000;
@@ -1137,11 +1144,12 @@ async function fetchFollowingDetails(cleaned: string, maxAccounts: number): Prom
     );
     if (!Array.isArray(accounts)) throw new Error('Invalid following accounts response');
     for (const acc of accounts || []) {
+      if (!acc || !chunk.includes(acc.name)) continue;
       let lastPostTimestamp: number | undefined;
       let lastPostDate: string | undefined;
       let isInactive6Months = true;
 
-      if (acc.last_post && acc.last_post !== '1970-01-01T00:00:00') {
+      if (typeof acc.last_post === 'string' && acc.last_post && acc.last_post !== '1970-01-01T00:00:00') {
         const safeStr = acc.last_post.endsWith('Z') ? acc.last_post : `${acc.last_post}Z`;
         const t = new Date(safeStr).getTime();
         if (!isNaN(t)) {
@@ -1160,7 +1168,7 @@ async function fetchFollowingDetails(cleaned: string, maxAccounts: number): Prom
         }
       } catch {}
 
-      detailsMap[acc.name] = {
+      detailsMap.set(acc.name, {
         username: acc.name,
         lastPostDate,
         lastPostTimestamp,
@@ -1171,13 +1179,13 @@ async function fetchFollowingDetails(cleaned: string, maxAccounts: number): Prom
         name: profileData.name,
         about: profileData.about,
         avatarUrl: resolveHiveAvatarUrl(profileData.profile_image, acc.name, 'small')
-      };
+      });
     }
   }
 
   // Assemble full list preserving order
   return allUsernames.map(username => {
-    return detailsMap[username] || {
+    return detailsMap.get(username) || {
       username,
       isInactive6Months: true,
       avatarUrl: getHiveAvatarUrl(username, 'small')

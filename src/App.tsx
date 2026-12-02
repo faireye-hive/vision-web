@@ -303,7 +303,7 @@ function NebulosaApp() {
         )}
 
         {/* ================= RESPONSIVE THREE-COLUMN LAYOUT ================= */}
-        {!isCommunityPage && <div
+        {!isCommunityPage && location.pathname !== '/following' && <div
           className={`${isProfilePostOpen
             ? 'mx-auto grid w-full max-w-[980px] grid-cols-1 items-start justify-center gap-5 rounded-3xl p-1 sm:p-4'
             : 'grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,824px)_300px] items-start justify-center gap-5'
