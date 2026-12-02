@@ -297,10 +297,9 @@ export const ShortCard: React.FC<ShortCardProps> = React.memo(({
   return (
     <article
       id={id || `snap-${snap.author}-${snap.permlink}`}
-      className="group rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_2px_10px_rgba(15,23,42,0.025)] hover:shadow-[0_8px_24px_rgba(15,23,42,0.07)] hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-200"
+      className="group sm:rounded-3xl bg-white dark:bg-slate-900 border-y sm:border-x border-slate-200/80 dark:border-slate-800 shadow-[0_2px_10px_rgba(15,23,42,0.025)] hover:shadow-[0_8px_24px_rgba(15,23,42,0.07)] hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-200"
     >
-      <div className="p-3 sm:p-3.5">
-        {/* Compact author row; the Snap body below starts at the card margin. */}
+      <div className="p-2 sm:p-3.5">
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <button

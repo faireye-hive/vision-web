@@ -141,6 +141,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
   // Lightbox Gallery state for image clicks on feed post
   const [showGallery, setShowGallery] = useState(false);
   const [galleryIndex, setGalleryIndex] = useState(0);
+  const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null);
   const [quickCommentText, setQuickCommentText] = useState('');
   const [sendingComment, setSendingComment] = useState(false);
   const [commentSuccessToast, setCommentSuccessToast] = useState(false);
@@ -149,7 +150,8 @@ const PostCardComponent: React.FC<PostCardProps> = ({
   const rep = calculateReputation(post.author_reputation);
   const avatarUrl = getHiveAvatarUrl(post.author, 'small');
   const rawThumbnail = getPostThumbnail(post);
-  const thumbnail = getSafeImageUrl(rawThumbnail, { width: 400 });
+  const thumbnailUrl = getSafeImageUrl(rawThumbnail, { width: 400 });
+  const thumbnail = thumbnailUrl === failedThumbnail ? null : thumbnailUrl;
   const isComment = Boolean(post.parent_author && post.parent_author.length > 0) || (post.depth !== undefined && post.depth > 0);
   const rebloggedBy = getRebloggedBy(post);
   // Allow a richer snippet for comments on mobile so multiple lines are displayed cleanly
@@ -439,6 +441,45 @@ const PostCardComponent: React.FC<PostCardProps> = ({
   };
 
   const hasBanner = Boolean((!isComment && rebloggedBy) || isComment);
+  const hasFeedThumbnail = inFeed && Boolean(thumbnail);
+  const thumbnailPreview = thumbnail && (
+    <button
+      id={`${uid}-thumb`}
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        setGalleryIndex(0);
+        setShowGallery(true);
+      }}
+      className={`discover_post_thumb shrink-0 overflow-hidden bg-gray-100 dark:bg-slate-800 cursor-zoom-in relative rounded-[15px] ${
+        inFeed
+          ? 'aspect-video w-full sm:col-start-1 sm:row-start-1 sm:row-end-4 sm:h-[135px] sm:w-44 sm:aspect-auto'
+          : 'h-[120px] w-32 sm:h-[137px] sm:w-44'
+      }`}
+      aria-label="Ver imagem na galeria"
+      title="Ver imagem na galeria"
+    >
+      <img
+        id={`${uid}-thumb-img`}
+        src={thumbnail}
+        alt=""
+        loading="lazy"
+        className={`discover_post_content_image discover_post_thumb_image w-full ${
+          inFeed ? 'h-full object-contain sm:object-cover' : 'h-[120px] object-cover sm:h-[135px]'
+        }`}
+        onError={() => setFailedThumbnail(thumbnail)}
+      />
+      {postImages.length > 1 && (
+        <span
+          id={`${uid}-thumb-counter`}
+          className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-md backdrop-blur-sm pointer-events-none flex items-center gap-1 shadow-sm"
+        >
+          <ImageIcon id={`${uid}-thumb-counter-icon`} className="w-3.5 h-3.5" />
+          <span id={`${uid}-thumb-counter-text`}>{postImages.length}</span>
+        </span>
+      )}
+    </button>
+  );
 
   return (
   <article
@@ -447,7 +488,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
     data-author={post.author}
     data-permlink={post.permlink}
     onClick={() => onSelectPost(post)}
-    className={`discover_post_card bg-white dark:bg-slate-900 border border-transparent dark:border-slate-800/80 rounded-3xl p-5 shadow-[0_1px_6px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_4px_16px_rgba(0,0,0,0.06)] dark:hover:border-slate-700 transition-all duration-200 cursor-pointer mb-4 group ${
+    className={`discover_post_card bg-white dark:bg-[#070809] border border-transparent dark:border-[#25292b]/80 rounded-3xl p-5 shadow-[0_1px_6px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_4px_16px_rgba(0,0,0,0.06)] transition-[background-color,border-color,box-shadow] duration-200 motion-reduce:transition-none cursor-pointer mb-4 group ${
       showMoreMenu ? 'relative z-50 overflow-visible' : 'relative z-1'
     }`}
     style={
@@ -539,11 +580,11 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                 id={`${uid}-comment-banner-parent-title-btn`}
                 type="button"
                 onClick={openParentPost}
-                className="group/parent-title inline-flex min-w-0 max-w-[45%] items-center gap-1 rounded-md px-1.5 py-0.5 -mx-1 font-semibold text-slate-700 transition-all duration-200 hover:-translate-y-px hover:bg-white hover:text-slate-950 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-300 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white dark:focus-visible:ring-slate-600"
+                className="group/parent-title inline-flex min-w-0 max-w-[45%] items-center gap-1 rounded-md px-1.5 py-0.5 -mx-1 font-semibold text-slate-700 transition duration-200 hover:bg-white hover:text-slate-950 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-300 dark:text-slate-300 dark:hover:bg-slate-700/70 dark:hover:text-white dark:focus-visible:ring-slate-600"
                 title={`Open parent: ${parentTopic}`}
               >
                 <span className="truncate">{parentTopic}</span>
-                <ArrowRight className="h-3 w-3 shrink-0 text-slate-400 opacity-60 transition-all duration-200 group-hover/parent-title:translate-x-0.5 group-hover/parent-title:text-slate-600 group-hover/parent-title:opacity-100 dark:group-hover/parent-title:text-slate-200" />
+                <ArrowRight className="h-3 w-3 shrink-0 text-slate-400 opacity-60 transition-[color,opacity] duration-200 group-hover/parent-title:text-slate-600 group-hover/parent-title:opacity-100 dark:group-hover/parent-title:text-slate-200" />
               </button>
             </>
           )}
@@ -551,61 +592,21 @@ const PostCardComponent: React.FC<PostCardProps> = ({
       </div>
     )}
 
-    {/* Layout Principal em 2 Colunas */}
-    <div id={`${uid}-layout`} className={`discover_post_layout flex gap-4 ${inFeed ? 'items-start' : 'items-stretch'}`}>
-      {/* Coluna da Esquerda: Thumbnail Expandida com clique exclusivo para abrir Galeria */}
-      {thumbnail && (
-        <div
-          id={`${uid}-thumb`}
-          onClick={(e) => {
-            e.stopPropagation();
-            setGalleryIndex(0);
-            setShowGallery(true);
-          }}
-          className={`discover_post_thumb flex-shrink-0 rounded-2xl overflow-hidden bg-gray-100 dark:bg-slate-800 cursor-zoom-in relative group/thumb ${
-            inFeed ? 'w-32 h-28 sm:w-44 sm:h-[135px] self-start' : 'w-32 h-32 sm:w-44 sm:h-40'
-          }`}
-          style={inFeed ? { borderRadius: '15px' } : { height: window.innerWidth < 640 ? 'auto' : '137px', borderRadius: '15px' }}
-          title="Ver imagem na galeria"
-        >
-          <img
-            id={`${uid}-thumb-img`}
-            src={thumbnail}
-            alt=""
-            loading="lazy"
-            className="discover_post_content_image discover_post_thumb_image w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-300"
-            style={inFeed ? undefined : { height: window.innerWidth < 640 ? '120px' : '135px' }}
-            onError={(e) => {
-              (e.target as HTMLElement).style.display = 'none';
-            }}
-          />
-          {postImages.length > 1 && (
-            <div
-              id={`${uid}-thumb-counter`}
-              className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-md backdrop-blur-sm pointer-events-none flex items-center gap-1 shadow-sm"
-            >
-              <ImageIcon id={`${uid}-thumb-counter-icon`} className="w-2.5 h-2.5" />
-              <span id={`${uid}-thumb-counter-text`}>{postImages.length}</span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Coluna da Direita: Autor + Título + Descrição + Ações/Métricas */}
+    <div id={`${uid}-layout`} className={`discover_post_layout ${hasFeedThumbnail
+      ? 'grid grid-cols-1 gap-y-2 sm:grid-cols-[11rem_minmax(0,1fr)] sm:grid-rows-[auto_1fr_auto] sm:gap-x-4 sm:gap-y-0'
+      : `flex gap-4 ${inFeed ? 'items-start' : 'items-stretch'}`
+    }`}>
+      {!inFeed && thumbnailPreview}
       <div
         id={`${uid}-content`}
-        className={`discover_post_content flex-1 min-w-0 flex flex-col ${
-          inFeed
-            ? thumbnail
-              ? 'min-h-[135px]'
-              : 'gap-2.5 min-h-0'
-            : ''
+        className={`discover_post_content ${
+          hasFeedThumbnail ? 'contents' : `flex-1 min-w-0 flex flex-col ${inFeed ? 'gap-2.5 min-h-0' : ''}`
         }`}
         style={inFeed ? undefined : { minHeight: window.innerWidth < 640 ? '0' : (thumbnail ? '137px' : '110px') }}
       >
 
         {/* Header Superior: Autor, Comunidade, Tempo e Bookmark */}
-        <div id={`${uid}-header`} className="discover_post_header flex items-center justify-between gap-2" style={{ marginBottom: '0px' }}>
+        <div id={`${uid}-header`} className={`discover_post_header flex min-w-0 items-center justify-between gap-2 ${hasFeedThumbnail ? 'sm:col-start-2 sm:row-start-1' : ''}`}>
           <div id={`${uid}-header-left`} className="flex items-center gap-2 min-w-0">
             <button
               id={`${uid}-avatar-btn`}
@@ -679,8 +680,10 @@ const PostCardComponent: React.FC<PostCardProps> = ({
           </button>
         </div>
 
+        {inFeed && thumbnailPreview}
+
         {/* Replies are identified by their author and parent context; show the reply body, not its repeated RE: title. */}
-        <div id={`${uid}-body`} className="discover_post_body flex-1 pt-1.5 sm:pt-2">
+        <div id={`${uid}-body`} className={`discover_post_body min-w-0 flex-1 pt-1.5 sm:pt-2 ${hasFeedThumbnail ? 'sm:col-start-2 sm:row-start-2' : ''}`}>
           {!isComment && (
             <h2
               id={`${uid}-title`}
@@ -709,7 +712,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
         </div>
 
         {/* Rodapé de Ações (Métricas + Botoes) na Direita */}
-        <div id={`${uid}-footer`} className="discover_post_footer flex items-center justify-between text-sm sm:text-xs text-gray-500 dark:text-slate-400 mt-auto">
+        <div id={`${uid}-footer`} className={`discover_post_footer flex items-center justify-between text-sm sm:text-xs text-gray-500 dark:text-slate-400 mt-auto ${hasFeedThumbnail ? 'sm:col-start-2 sm:row-start-3' : ''}`}>
           <div id={`${uid}-footer-left`} className="flex items-center gap-3 sm:gap-4 flex-wrap">
             {/* Upvote Button */}
             <button

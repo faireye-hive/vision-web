@@ -63,6 +63,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const { unreadNotificationsCount = 0 } = menuProps;
   const [showMenu, setShowMenu] = useState(false);
   const [showDiscoverSortPopover, setShowDiscoverSortPopover] = useState(false);
+  const [visibleOnScrollUp, setVisibleOnScrollUp] = useState(true);
+  const navRef = useRef<HTMLElement>(null);
   const discoverButtonRef = useRef<HTMLButtonElement>(null);
   const discoverPanelRef = useRef<HTMLElement>(null);
   const discoverTopicsRef = useRef<HTMLDivElement>(null);
@@ -77,6 +79,36 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     closeMenu();
     setShowDiscoverSortPopover(false);
   }, [closeMenu, location.key]);
+
+  useEffect(() => {
+    const mobile = window.matchMedia('(width < 48rem)');
+    let scrollAnchor = Math.max(0, window.scrollY);
+    const resetVisibility = () => {
+      scrollAnchor = Math.max(0, window.scrollY);
+      setVisibleOnScrollUp(true);
+    };
+    const handleScroll = () => {
+      if (!mobile.matches) return;
+      const scrollY = Math.max(0, window.scrollY);
+      const delta = scrollY - scrollAnchor;
+
+      if (scrollY <= 32 || navRef.current?.querySelector(':focus-visible')) {
+        resetVisibility();
+      } else if (Math.abs(delta) >= 8) {
+        // Accumulate small scroll events so a slow swipe also reveals the bar.
+        scrollAnchor = scrollY;
+        setVisibleOnScrollUp(delta < 0);
+      }
+    };
+
+    resetVisibility();
+    mobile.addEventListener('change', resetVisibility);
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      mobile.removeEventListener('change', resetVisibility);
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, [location.key]);
 
   useEffect(() => {
     if (!showDiscoverSortPopover) return;
@@ -116,16 +148,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   }, [showDiscoverSortPopover]);
 
   const handleTabClick = (tab: 'feed' | 'discover' | 'shorts' | 'communities') => {
-    if (selectedPost && tab !== 'feed') {
-      if (onClosePost) {
-        onClosePost();
-      }
-      // If tapping the already active tab while post is open, just close the post
-      // and keep the current category/filter intact:
-      if (tab === activeNav) {
-        setShowDiscoverSortPopover(false);
-        return;
-      }
+    // Tapping the current tab closes the reader and keeps the list's context.
+    if (selectedPost && tab === activeNav && tab !== 'feed') {
+      setShowDiscoverSortPopover(false);
+      onClosePost?.();
+      return;
     }
 
     // When tapping Discover while ALREADY on Discover: toggle Sort / Tags popover!
@@ -136,7 +163,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
     setShowDiscoverSortPopover(false);
     onNavChange(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (tab === 'shorts' || tab === 'communities') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const handleSelectSort = (sortOption: (typeof DISCOVER_SORT_OPTIONS)[number][0]) => {
@@ -159,6 +188,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const isDiscoverActive = activeNav === 'discover' && !selectedPost && !hasStandalonePage;
   const isShortsActive = (activeNav === 'shorts' || activeNav === 'waves') && !hasStandalonePage;
   const isCommunitiesActive = activeNav === 'communities' && !selectedPost && !hasStandalonePage;
+  const isCollapsed = !visibleOnScrollUp && !showMenu && !showDiscoverSortPopover;
   const tabs = [
     ['feed', Rss, 'nav.feed', 'nav.feedDesc', isFeedActive],
     ['discover', Compass, 'nav.discover', 'nav.discoverDesc', isDiscoverActive],
@@ -178,7 +208,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       )}
 
       <div
-        className={`pointer-events-none fixed inset-x-0 bottom-0 px-2 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] md:hidden ${showDiscoverSortPopover ? 'z-[46]' : 'z-40'}`}
+        className={`pointer-events-none fixed inset-x-0 bottom-0 md:hidden motion-safe:transition-[transform,translate,opacity] motion-safe:duration-200 ${isCollapsed ? 'translate-y-full opacity-0' : ''} ${showDiscoverSortPopover ? 'z-[46]' : 'z-40'}`}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && showDiscoverSortPopover) {
             event.stopPropagation();
@@ -186,7 +216,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           }
         }}
       >
-        <div className="pointer-events-auto mx-auto flex max-h-[calc(100dvh-1rem-env(safe-area-inset-bottom,0px))] max-w-md flex-col overflow-hidden rounded-[1.25rem] border border-slate-200/90 bg-white/95 shadow-[0_4px_20px_rgba(15,23,42,0.14)] backdrop-blur-md dark:border-slate-800 dark:bg-slate-950/95 dark:shadow-black/40">
+        <div className={`flex max-h-[calc(100dvh-1rem)] flex-col overflow-hidden border-t border-slate-200/90 bg-white/95 shadow-[0_4px_20px_rgba(15,23,42,0.14)] backdrop-blur-md dark:border-slate-800 dark:bg-slate-950/95 dark:shadow-black/40 ${isCollapsed ? '' : 'pointer-events-auto'}`}>
           {showDiscoverSortPopover && (
             <section
               ref={discoverPanelRef}
@@ -261,8 +291,17 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             </section>
           )}
 
-          <nav id="mobile-bottom-bar" aria-label={t('mobile.navLabel')} className="shrink-0">
-            <div className="grid h-15 grid-cols-5 gap-0.5 px-1 py-0.5">
+          <nav
+            id="mobile-bottom-bar"
+            ref={navRef}
+            data-collapsed={isCollapsed || undefined}
+            aria-label={t('mobile.navLabel')}
+            onFocus={(event) => {
+              if (event.target.matches(':focus-visible')) setVisibleOnScrollUp(true);
+            }}
+            className="shrink-0 pb-[env(safe-area-inset-bottom,0px)]"
+          >
+            <div className="grid h-[var(--mobile-bottom-nav-height)] grid-cols-5 gap-0.5 py-0.5 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
               {tabs.map(([tab, Icon, label, description, active]) => {
                 const isMenu = tab === 'menu';
                 const hasDiscoverOptions = tab === 'discover' && active;

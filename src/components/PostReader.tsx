@@ -352,6 +352,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
   retryFullPost,
 }) => {
   const { handleOpenNotificationPost, openAuthorProfile } = useNavigation();
+  const { locale } = useI18n();
   const [discussion, setDiscussion] = useState<Record<string, HivePost>>({});
   const [loadingDiscussion, setLoadingDiscussion] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -1071,6 +1072,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
   const [isTranslating, setIsTranslating] = useState<boolean>(false);
   const [translationProgress, setTranslationProgress] = useState<number>(0);
   const [translationError, setTranslationError] = useState<string | null>(null);
+  const commentTargetLanguage = activeTranslationLang ?? locale;
 
   // Reset translation when moving between different posts
   useEffect(() => {
@@ -2285,6 +2287,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
                   comment={comment}
                   discussion={discussion}
                   postAuthor={post.author}
+                  commentTargetLanguage={commentTargetLanguage}
                   sortOrder={commentSort}
                   depth={0}
                   onSelectAuthor={onSelectAuthor}
@@ -2895,6 +2898,7 @@ interface CommentThreadItemProps {
   comment: HivePost;
   discussion: Record<string, HivePost>;
   postAuthor: string;
+  commentTargetLanguage: string;
   sortOrder: 'newest' | 'oldest';
   depth: number;
   onSelectAuthor: (author: string) => void;
@@ -2912,6 +2916,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
   comment,
   discussion,
   postAuthor,
+  commentTargetLanguage,
   sortOrder,
   depth,
   onSelectAuthor,
@@ -2948,12 +2953,11 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
 
   const avatar = getHiveAvatarUrl(comment.author, 'small');
 
-  const { locale } = useI18n();
+  const commentTargetLanguageName = POPULAR_TRANSLATION_LANGUAGES.find((language) => language.code === commentTargetLanguage)?.name || commentTargetLanguage;
   const commentTranslationVersion = useRef(0);
   // Comment translation state (free, markdown-preserved)
   const [translatedCommentBody, setTranslatedCommentBody] = useState<string | null>(null);
   const [isTranslatingComment, setIsTranslatingComment] = useState(false);
-  const [commentTargetLanguage, setCommentTargetLanguage] = useState<string>(locale);
   const [commentTranslationMessage, setCommentTranslationMessage] = useState<string | null>(null);
   const [isCommentBodyExpanded, setIsCommentBodyExpanded] = useState(false);
 
@@ -2961,16 +2965,9 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
     commentTranslationVersion.current++;
     setTranslatedCommentBody(null);
     setIsTranslatingComment(false);
-    setCommentTargetLanguage(locale);
     setCommentTranslationMessage(null);
     return () => { commentTranslationVersion.current++; };
-  }, [locale, comment.author, comment.permlink, comment.body]);
-
-  useEffect(() => {
-    commentTranslationVersion.current++;
-    setTranslatedCommentBody(null);
-    setCommentTranslationMessage(null);
-  }, [commentTargetLanguage]);
+  }, [commentTargetLanguage, comment.author, comment.permlink, comment.body]);
 
   const handleToggleTranslateComment = async () => {
     if (translatedCommentBody) {
@@ -2986,8 +2983,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
       const translated = await translateMarkdown(comment.body, commentTargetLanguage);
       if (version === commentTranslationVersion.current) {
         if (translated.trim() === comment.body.trim()) {
-          const languageName = POPULAR_TRANSLATION_LANGUAGES.find((language) => language.code === commentTargetLanguage)?.name || commentTargetLanguage;
-          setCommentTranslationMessage(`No visible change. This comment may already be in ${languageName}.`);
+          setCommentTranslationMessage(`No visible change. This comment may already be in ${commentTargetLanguageName}.`);
         } else {
           setTranslatedCommentBody(translated);
         }
@@ -3265,7 +3261,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
               ? 'text-blue-600 dark:text-blue-400 font-bold'
               : 'text-gray-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400'
           }`}
-          title={translatedCommentBody ? 'Show original comment text' : `Translate comment to ${POPULAR_TRANSLATION_LANGUAGES.find((language) => language.code === commentTargetLanguage)?.name || commentTargetLanguage} (Free, preserves markdown)`}
+          title={translatedCommentBody ? 'Show original comment text' : `Translate comment to ${commentTargetLanguageName}`}
         >
           {isTranslatingComment ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
@@ -3274,17 +3270,6 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
           )}
           <span>{translatedCommentBody ? 'Original' : 'Translate'}</span>
         </button>
-        <select
-          aria-label="Translate comment to"
-          value={commentTargetLanguage}
-          onChange={(event) => setCommentTargetLanguage(event.target.value)}
-          disabled={isTranslatingComment}
-          className="max-w-[112px] rounded-md border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-gray-600 outline-none hover:border-blue-300 focus:border-blue-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-        >
-          {POPULAR_TRANSLATION_LANGUAGES.map((language) => (
-            <option key={language.code} value={language.code}>{language.flag} {language.name}</option>
-          ))}
-        </select>
 
         {/* Child replies action */}
         {childReplies.length > 0 && (
@@ -3401,6 +3386,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
                   comment={child}
                   discussion={discussion}
                   postAuthor={postAuthor}
+                  commentTargetLanguage={commentTargetLanguage}
                   sortOrder={sortOrder}
                   depth={depth + 1}
                   onSelectAuthor={onSelectAuthor}
@@ -3426,6 +3412,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
                   comment={child}
                   discussion={discussion}
                   postAuthor={postAuthor}
+                  commentTargetLanguage={commentTargetLanguage}
                   sortOrder={sortOrder}
                   depth={depth + 1}
                   onSelectAuthor={onSelectAuthor}

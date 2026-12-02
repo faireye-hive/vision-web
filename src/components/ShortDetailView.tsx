@@ -281,6 +281,12 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
       author => isMuted(author) || blockedAuthors.some(blocked => blocked.toLowerCase() === author.toLowerCase()));
   }, [snap.author, snap.permlink, discussionMap, isMuted, blockedAuthors]);
 
+  const commentCount = useMemo(() => {
+    const countComments = (nodes: ThreadCommentNode[]): number =>
+      nodes.reduce((total, node) => total + 1 + countComments(node.replies), 0);
+    return countComments(commentTree);
+  }, [commentTree]);
+
   const handleVote = () => {
     if (!currentUser) {
       if (onRequireLogin) onRequireLogin();
@@ -386,7 +392,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
     <div className="shorts-readable w-full min-w-0 max-w-none mx-auto animate-in fade-in duration-150">
       <div className="bg-white dark:bg-slate-900 rounded-none sm:rounded-[32px] border-0 sm:border border-slate-200/70 dark:border-slate-800 shadow-none sm:shadow-[0_8px_30px_rgba(15,23,42,0.04)] flex flex-col min-h-screen sm:min-h-0 relative">
         {/* Header Bar - Sticky to follow scroll */}
-        <div className="flex items-center justify-between px-3.5 py-3 sm:px-6 sm:py-4 border-b border-slate-100 dark:border-slate-800 sticky top-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md z-30 rounded-none sm:rounded-t-[32px]">
+        <div className="flex items-center justify-between px-2 py-3 sm:px-6 sm:py-4 border-b border-neutral-300 dark:border-neutral-700 sticky top-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md z-30 rounded-none sm:rounded-t-[32px]">
           <div className="flex items-center gap-2 sm:gap-4">
             <button
               type="button"
@@ -511,8 +517,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
           </div>
         </div>
 
-        {/* Content Area - Edge to edge on mobile, padded on desktop */}
-        <div className="px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-6 pb-44 sm:pb-8 flex-1">
+        <div className="px-2 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-6 pb-44 sm:pb-8 flex-1">
           {/* Main Snap Card */}
           <div className="space-y-4">
             {/* If this snap is a reply to another snap/post, show breadcrumb link with direct View Parent button */}
@@ -582,7 +587,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
               />
             </NsfwGate>
 
-            <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="-mx-2 flex items-center justify-between border-t border-neutral-300 px-2 pt-3 sm:mx-0 sm:px-0 dark:border-neutral-700">
               <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
                 <button
                   onClick={handleVote}
@@ -597,9 +602,11 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
                   <span>{upvoted ? 'Voted' : 'Vote'}</span>
                 </button>
 
-                <div className="flex items-center gap-1.5 text-slate-400 dark:text-slate-500 font-medium">
-                  <MessageCircle className="w-4 h-4 sm:w-5 sm:h-5 text-blue-500" />
-                  <span className="text-[13px]">Replies</span>
+                <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400 font-medium">
+                  <MessageCircle aria-hidden="true" className="w-4 h-4 sm:w-5 sm:h-5 text-blue-500" />
+                  <span className="text-[13px] tabular-nums">
+                    {commentCount}<span className="sr-only"> {commentCount === 1 ? 'comment' : 'comments'}</span>
+                  </span>
                 </div>
 
                 {/* Free Markdown-Preserving Translation Dropdown */}
@@ -623,7 +630,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
 
           {/* Thread List */}
           <div className="space-y-4 pt-2">
-            <div className="flex items-center justify-between px-1">
+            <div className="flex items-center justify-between sm:px-1">
               <h3 className="text-[14px] sm:text-[15px] font-bold text-slate-800 dark:text-slate-100">
                 Discussion
               </h3>
@@ -633,7 +640,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
             </div>
 
             {commentTree.length > 0 ? (
-              <div className="space-y-3 sm:space-y-4">
+              <div className="-mx-2 sm:mx-0 sm:space-y-4">
                 {commentTree
                   .filter((node) => !blockedAuthors.some((a) => a.toLowerCase() === node.comment.author.toLowerCase()))
                   .map((node) => (
@@ -650,7 +657,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
                   ))}
               </div>
             ) : (
-              <div className="py-10 text-center bg-slate-50/50 dark:bg-slate-800/30 rounded-2xl border border-slate-100 dark:border-slate-800">
+              <div className="py-10 text-center bg-slate-50/50 dark:bg-slate-800/30 rounded-2xl border border-neutral-200 dark:border-neutral-700">
                 <MessageCircle className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700 mb-2" />
                 <p className="text-slate-400 font-medium text-xs sm:text-sm">
                   {isRefreshing ? 'Loading replies…' : 'No comments yet. Be the first to reply!'}
@@ -661,7 +668,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
         </div>
 
         {/* Docked Bottom Comment Bar (Single line by default, docked above MobileBottomNav on mobile) */}
-        <div className="fixed md:sticky inset-x-0 z-35 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 p-2.5 sm:p-3 md:rounded-b-[32px] shadow-[0_-4px_24px_rgba(0,0,0,0.06)] shorts-bottom-composer">
+        <div className="fixed md:sticky inset-x-0 z-35 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-neutral-300 dark:border-neutral-700 p-2 sm:p-3 md:rounded-b-[32px] shadow-[0_-4px_24px_rgba(0,0,0,0.06)] shorts-bottom-composer">
           {!isComposerExpanded ? (
             /* Single-line sleek bar */
             <div
@@ -940,7 +947,14 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
   const repliesCount = Math.max(replies.length, comment.children || 0);
 
   return (
-    <div className="flex gap-2 sm:gap-3 w-full">
+    <div
+      onClick={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest('button, a, input, textarea, [role="button"]')) return;
+        onOpenAsSnap(comment);
+      }}
+      className="group flex w-full cursor-pointer gap-2 border-b border-neutral-300 px-2 py-3 transition-colors first:border-t hover:bg-neutral-50 sm:gap-3 sm:rounded-[22px] sm:border sm:bg-slate-50 sm:p-4 dark:border-neutral-700 dark:hover:bg-neutral-900 sm:dark:bg-[#151719]/60"
+    >
       <button
         type="button"
         onClick={(e) => {
@@ -956,229 +970,25 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
         />
       </button>
 
-      <div className="flex-1 min-w-0">
-        <div
-          onClick={(e) => {
-            const target = e.target as HTMLElement;
-            if (target.closest('button, a, input, textarea, [role="button"]')) return;
-            onOpenAsSnap(comment);
-          }}
-          className="bg-slate-50 dark:bg-slate-800/60 rounded-2xl sm:rounded-[22px] p-3 sm:p-4 border border-slate-100 dark:border-slate-700/50 cursor-pointer hover:bg-slate-100/80 dark:hover:bg-slate-800/90 transition-colors group"
-        >
-          <div className="flex items-center justify-between mb-1.5">
-            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectAuthor(comment.author);
-                }}
-                className="font-bold text-[13px] sm:text-[14px] text-slate-900 dark:text-white hover:text-blue-600 transition truncate cursor-pointer"
-              >
-                @{comment.author}
-              </button>
-              <BlacklistFlair username={comment.author} />
-              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">&middot;</span>
-              <span className="text-[11px] text-slate-400">{timeAgo}</span>
-            </div>
-
-            <div className="flex items-center gap-1">
-              {repliesCount > 0 && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenAsSnap(comment);
-                  }}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition cursor-pointer p-1 flex items-center gap-1"
-                  title="Open thread"
-                >
-                  <span className="font-medium text-[11px]">
-                    View thread
-                  </span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-              {/* Comment 3-dots Menu */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowCommentMenu((prev) => !prev);
-                  }}
-                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition cursor-pointer"
-                  title="Options"
-                >
-                  <MoreHorizontal className="w-3.5 h-3.5" />
-                </button>
-
-                {showCommentMenu && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40 cursor-default"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowCommentMenu(false);
-                      }}
-                    />
-                    <div
-                      className="absolute right-0 top-full mt-1 w-44 bg-white dark:bg-slate-900 rounded-xl shadow-xl border border-slate-150 dark:border-slate-800 py-1.5 z-50 animate-in fade-in zoom-in-95 text-xs text-slate-700 dark:text-slate-200"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {commentMenuFeedback ? (
-                        <div className="px-3 py-2 text-center font-medium text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-1">
-                          <Check className="w-3 h-3" />
-                          <span>{commentMenuFeedback}</span>
-                        </div>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={handleCommentShare}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer font-medium"
-                          >
-                            <Share2 className="w-3 h-3 text-slate-400" />
-                            <span>Share</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const url = `https://peakd.com/@${comment.author}/${comment.permlink}`;
-                              navigator.clipboard.writeText(url);
-                              setCommentMenuFeedback('Link copied!');
-                              setTimeout(() => {
-                                setCommentMenuFeedback(null);
-                                setShowCommentMenu(false);
-                              }, 1200);
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer font-medium"
-                          >
-                            <Copy className="w-3 h-3 text-slate-400" />
-                            <span>Copy link</span>
-                          </button>
-
-                          <a
-                            href={`https://peakd.com/@${comment.author}/${comment.permlink}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={() => setShowCommentMenu(false)}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer font-medium"
-                          >
-                            <ExternalLink className="w-3 h-3 text-slate-400" />
-                            <span>Open on PeakD</span>
-                          </a>
-
-                          {onMuteAuthor && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onMuteAuthor(comment.author);
-                                setCommentMenuFeedback(`Muted @${comment.author}`);
-                                setTimeout(() => {
-                                  setCommentMenuFeedback(null);
-                                  setShowCommentMenu(false);
-                                }, 1000);
-                              }}
-                              className="w-full text-left px-3 py-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center gap-2 cursor-pointer font-semibold border-t border-slate-100 dark:border-slate-800"
-                            >
-                              <UserX className="w-3 h-3" />
-                              <span>Mute @{comment.author}</span>
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between mb-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectAuthor(comment.author);
+              }}
+              className="font-bold text-[13px] sm:text-[14px] text-slate-900 dark:text-white hover:text-blue-600 transition truncate cursor-pointer"
+            >
+              @{comment.author}
+            </button>
+            <BlacklistFlair username={comment.author} />
+            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">&middot;</span>
+            <span className="text-[11px] text-slate-400">{timeAgo}</span>
           </div>
 
-          <NsfwGate key={`${comment.author}/${comment.permlink}`} {...labels}>
-            {() => (
-              <>
-                <div
-                  className="text-[13px] sm:text-[14px] text-slate-700 dark:text-slate-200 leading-relaxed prose prose-sm dark:prose-invert max-w-none prose-p:my-1 break-words select-text"
-                  dangerouslySetInnerHTML={{ __html: markdownToSafeHtml(activeBody) }}
-                />
-
-                {isTruncated && (
-                  <div className="mt-1">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setIsCommentExpanded(!isCommentExpanded);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition cursor-pointer select-none py-0.5"
-                    >
-                      <span>{isCommentExpanded ? 'Show less' : 'Show more'}</span>
-                      {isCommentExpanded ? (
-                        <ChevronUp className="w-3 h-3" />
-                      ) : (
-                        <ChevronDown className="w-3 h-3" />
-                      )}
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-          </NsfwGate>
-
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:gap-x-5 mt-2.5 pt-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleVote();
-              }}
-              aria-label={upvoted ? 'Voted' : 'Vote on this reply'}
-              title={upvoted ? 'Voted' : 'Vote on this reply'}
-              className={`flex items-center gap-1 text-xs font-semibold transition cursor-pointer ${
-                upvoted ? 'text-rose-600' : 'text-slate-400 hover:text-rose-600'
-              }`}
-            >
-              <Heart className={`w-3.5 h-3.5 ${upvoted ? 'fill-current' : ''}`} />
-              <span>{upvoted ? 'Voted' : 'Vote'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowReplyBox(!showReplyBox);
-              }}
-              className="flex items-center gap-1 text-xs font-semibold text-slate-400 hover:text-blue-600 transition cursor-pointer"
-            >
-              <CornerDownRight className="w-3.5 h-3.5" />
-              <span>Reply</span>
-            </button>
-
-            {/* Translate comment toggle */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleToggleTranslateComment();
-              }}
-              disabled={isTranslatingComment}
-              className={`flex items-center gap-1 text-xs font-semibold transition cursor-pointer ${
-                translatedCommentBody
-                  ? 'text-blue-600 dark:text-blue-400 font-bold'
-                  : 'text-slate-400 hover:text-blue-600'
-              }`}
-              title={translatedCommentBody ? 'Show original comment text' : 'Translate comment (Free, preserves markdown)'}
-            >
-              {isTranslatingComment ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-              ) : (
-                <Languages className="w-3.5 h-3.5" />
-              )}
-              <span>{translatedCommentBody ? 'Original' : 'Translate'}</span>
-            </button>
-
+          <div className="flex items-center gap-1">
             {repliesCount > 0 && (
               <button
                 type="button"
@@ -1186,53 +996,248 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
                   e.stopPropagation();
                   onOpenAsSnap(comment);
                 }}
-                className="flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 ml-auto transition cursor-pointer bg-blue-50/80 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 px-2.5 py-0.5 rounded-full"
+                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition cursor-pointer p-1 flex items-center gap-1"
+                title="Open thread"
               >
-                <MessageCircle className="w-3 h-3" />
-                <span>
+                <span className="font-medium text-[11px]">
                   View thread
                 </span>
-                <ChevronRight className="w-3 h-3" />
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             )}
-          </div>
 
-          {showReplyBox && (
-            <form
-              onSubmit={(e) => {
-                e.stopPropagation();
-                handleReplySubmit(e);
-              }}
-              className="mt-2.5 flex gap-2 animate-in fade-in duration-150"
-            >
-              <input
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-                placeholder="Write a reply..."
-                className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900 dark:text-slate-100"
-                autoFocus
-              />
+            {/* Comment 3-dots Menu */}
+            <div className="relative">
               <button
-                type="submit"
-                disabled={!replyText.trim() || submittingReply}
-                className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-xl font-semibold text-xs cursor-pointer shadow-sm"
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowCommentMenu((prev) => !prev);
+                }}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition cursor-pointer"
+                title="Options"
               >
-                Send
+                <MoreHorizontal className="w-3.5 h-3.5" />
               </button>
-            </form>
-          )}
 
-          <VoteWeightDialog
-            open={voteOpen}
-            username={currentUser?.username || ''}
-            author={comment.author}
-            permlink={comment.permlink}
-            onClose={() => setVoteOpen(false)}
-            onVoted={() => {
-              setUpvoted(true);
-            }}
-          />
+              {showCommentMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40 cursor-default"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowCommentMenu(false);
+                    }}
+                  />
+                  <div
+                    className="absolute right-0 top-full mt-1 w-44 bg-white dark:bg-slate-900 rounded-xl shadow-xl border border-slate-150 dark:border-slate-800 py-1.5 z-50 animate-in fade-in zoom-in-95 text-xs text-slate-700 dark:text-slate-200"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {commentMenuFeedback ? (
+                      <div className="px-3 py-2 text-center font-medium text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-1">
+                        <Check className="w-3 h-3" />
+                        <span>{commentMenuFeedback}</span>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleCommentShare}
+                          className="w-full text-left px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer font-medium"
+                        >
+                          <Share2 className="w-3 h-3 text-slate-400" />
+                          <span>Share</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = `https://peakd.com/@${comment.author}/${comment.permlink}`;
+                            navigator.clipboard.writeText(url);
+                            setCommentMenuFeedback('Link copied!');
+                            setTimeout(() => {
+                              setCommentMenuFeedback(null);
+                              setShowCommentMenu(false);
+                            }, 1200);
+                          }}
+                          className="w-full text-left px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer font-medium"
+                        >
+                          <Copy className="w-3 h-3 text-slate-400" />
+                          <span>Copy link</span>
+                        </button>
+
+                        <a
+                          href={`https://peakd.com/@${comment.author}/${comment.permlink}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => setShowCommentMenu(false)}
+                          className="w-full text-left px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer font-medium"
+                        >
+                          <ExternalLink className="w-3 h-3 text-slate-400" />
+                          <span>Open on PeakD</span>
+                        </a>
+
+                        {onMuteAuthor && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onMuteAuthor(comment.author);
+                              setCommentMenuFeedback(`Muted @${comment.author}`);
+                              setTimeout(() => {
+                                setCommentMenuFeedback(null);
+                                setShowCommentMenu(false);
+                              }, 1000);
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center gap-2 cursor-pointer font-semibold border-t border-slate-100 dark:border-slate-800"
+                          >
+                            <UserX className="w-3 h-3" />
+                            <span>Mute @{comment.author}</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         </div>
+
+        <NsfwGate key={`${comment.author}/${comment.permlink}`} {...labels}>
+          {() => (
+            <>
+              <div
+                className="text-[13px] sm:text-[14px] text-slate-700 dark:text-slate-200 leading-relaxed prose prose-sm dark:prose-invert max-w-none prose-p:my-1 break-words select-text"
+                dangerouslySetInnerHTML={{ __html: markdownToSafeHtml(activeBody) }}
+              />
+
+              {isTruncated && (
+                <div className="mt-1">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsCommentExpanded(!isCommentExpanded);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition cursor-pointer select-none py-0.5"
+                  >
+                    <span>{isCommentExpanded ? 'Show less' : 'Show more'}</span>
+                    {isCommentExpanded ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </NsfwGate>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:gap-x-5 mt-2.5 pt-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleVote();
+            }}
+            aria-label={upvoted ? 'Voted' : 'Vote on this reply'}
+            title={upvoted ? 'Voted' : 'Vote on this reply'}
+            className={`flex items-center gap-1 text-xs font-semibold transition cursor-pointer ${
+              upvoted ? 'text-rose-600' : 'text-slate-400 hover:text-rose-600'
+            }`}
+          >
+            <Heart className={`w-3.5 h-3.5 ${upvoted ? 'fill-current' : ''}`} />
+            <span>{upvoted ? 'Voted' : 'Vote'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowReplyBox(!showReplyBox);
+            }}
+            className="flex items-center gap-1 text-xs font-semibold text-slate-400 hover:text-blue-600 transition cursor-pointer"
+          >
+            <CornerDownRight className="w-3.5 h-3.5" />
+            <span>Reply</span>
+          </button>
+
+          {/* Translate comment toggle */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleTranslateComment();
+            }}
+            disabled={isTranslatingComment}
+            className={`flex items-center gap-1 text-xs font-semibold transition cursor-pointer ${
+              translatedCommentBody
+                ? 'text-blue-600 dark:text-blue-400 font-bold'
+                : 'text-slate-400 hover:text-blue-600'
+            }`}
+            title={translatedCommentBody ? 'Show original comment text' : 'Translate comment (Free, preserves markdown)'}
+          >
+            {isTranslatingComment ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
+            ) : (
+              <Languages className="w-3.5 h-3.5" />
+            )}
+            <span>{translatedCommentBody ? 'Original' : 'Translate'}</span>
+          </button>
+
+          {repliesCount > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenAsSnap(comment);
+              }}
+              className="flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 ml-auto transition cursor-pointer bg-blue-50/80 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 px-2.5 py-0.5 rounded-full"
+            >
+              <MessageCircle className="w-3 h-3" />
+              <span>
+                View thread
+              </span>
+              <ChevronRight className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        {showReplyBox && (
+          <form
+            onSubmit={(e) => {
+              e.stopPropagation();
+              handleReplySubmit(e);
+            }}
+            className="mt-2.5 flex gap-2 animate-in fade-in duration-150"
+          >
+            <input
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              placeholder="Write a reply..."
+              className="min-w-0 flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900 dark:text-slate-100"
+              autoFocus
+            />
+            <button
+              type="submit"
+              disabled={!replyText.trim() || submittingReply}
+              className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-xl font-semibold text-xs cursor-pointer shadow-sm"
+            >
+              Send
+            </button>
+          </form>
+        )}
+
+        <VoteWeightDialog
+          open={voteOpen}
+          username={currentUser?.username || ''}
+          author={comment.author}
+          permlink={comment.permlink}
+          onClose={() => setVoteOpen(false)}
+          onVoted={() => {
+            setUpvoted(true);
+          }}
+        />
       </div>
     </div>
   );
