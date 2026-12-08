@@ -1,0 +1,11 @@
+Third-party speech tokenizers.
+
+English: tiny-voca and dizione by Muhammed Nazeem, Apache-2.0.
+
+Source: https://github.com/n4ze3m/tiny-voca/tree/8ecb8f250ef9a7fea00a885662b80053e9de81ed/js
+
+Brazilian Portuguese: Tiny Broca by brenorb, Apache-2.0.
+The bundled tokenizer is the unmodified text.py from Tiny Broca v1.1.1.
+
+Source: https://github.com/brenorb/tiny-broca/blob/v1.1.1/src/tiny_broca/text.py
+Model: https://huggingface.co/brenorb/tiny-broca/tree/3c221bd859f8307535f7ef3c923c76d10d35c5ba
