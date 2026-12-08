@@ -4,6 +4,8 @@ import { useI18n } from '../i18n/I18nContext';
 import { BlacklistFlair } from './BlacklistFlair';
 import { CommunityUserFlair } from './CommunityUserFlair';
 import { PostCommunityLabels } from './PostCommunityLabels';
+import { PostListen } from './PostListen';
+import { suggestSpeechLanguage } from '../utils/postSpeech';
 import { CommunityLink } from './CommunityLink';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -1692,6 +1694,14 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
               >
                 {translatedTitle || post.title || `Reply by @${post.author}`}
               </h1>
+              {!isComment && !isBodyLoading && displayedSafeHtmlContent.trim() && (
+                <PostListen
+                  key={`${post.author}/${post.permlink}/${activeTranslationLang ?? 'original'}`}
+                  title={translatedTitle || currentPost.title}
+                  html={displayedSafeHtmlContent}
+                  suggestedLanguage={suggestSpeechLanguage(currentPost.json_metadata, activeTranslationLang)}
+                />
+              )}
             </div>
           );
         })()}
