@@ -1,8 +1,12 @@
 /// <reference lib="webworker" />
-import type { SpeechLanguage } from '../utils/postSpeech';
+import { POST_VOICES, type SpeechVoice } from '../utils/postSpeech';
 
-type SpeechTokens = { ids: readonly number[]; stress: readonly number[] };
+type SpeechTokens = { ids: readonly number[]; stress?: readonly number[] };
 type SpeechTokenizer = (text: string) => SpeechTokens | null;
+type Voice = {
+  tokenize: SpeechTokenizer;
+  synthesize(tokens: SpeechTokens): Promise<Float32Array>;
+};
 type Tensor = { data: Float32Array; dispose(): void };
 type Session = { run(inputs: Record<string, Tensor>): Promise<Record<string, Tensor>> };
 type Ort = {
@@ -16,9 +20,16 @@ type Pyodide = {
     globals: { get(name: string): (text: string) => string };
   }>;
 };
+type Spellophone = {
+  createEspeak(options: { dataUrl: string; languages: string[] }): Promise<{
+    loadVoice(locale: string): Promise<void>;
+    phonemes(text: string, options: { separator: string; tie: boolean }): string;
+  }>;
+};
+type ParadeeConfig = { voices: string[]; vocab: Record<string, number> };
 
 export type VocaRequest =
-  | { type: 'load'; language: SpeechLanguage }
+  | { type: 'load'; voice: SpeechVoice }
   | { type: 'speak'; text: string };
 export type VocaResponse =
   | { type: 'ready' }
@@ -28,10 +39,10 @@ export type VocaResponse =
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const runtime = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
 const pythonRuntime = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
-const englishModel = 'https://huggingface.co/oddadmix/tiny-voca-english/resolve/fdc1245c29917d7fc71192ebf7103370ca2a3195/onnx/model.onnx';
+const paradee = 'https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3/resolve/b569f5efb789af5ba643a44af348427242ceb784/';
+const spellophone = 'https://cdn.jsdelivr.net/npm/@spelling-creator/spellophone@0.2.1/';
 const portugueseModel = 'https://huggingface.co/brenorb/tiny-broca/resolve/3c221bd859f8307535f7ef3c923c76d10d35c5ba/onnx/model.onnx';
 const portugueseModelHash = '78d2652121cd8b815f78d22e775a13e677cbfe5c9a2484fef7c37ea8cd3e108a';
-const englishDictionary = 'https://huggingface.co/n4ze3m/tiny-voca/resolve/main/gguf/tiny-voca-js.gguf';
 
 async function download(url: string, sha256?: string): Promise<ArrayBuffer> {
   const cache = await scope.caches?.open('nebulosa-tiny-voca-v1').catch(() => undefined);
@@ -47,21 +58,6 @@ async function download(url: string, sha256?: string): Promise<ArrayBuffer> {
   }
   await cache?.put(url, new Response(bytes)).catch(() => undefined);
   return bytes;
-}
-
-async function loadEnglish(): Promise<SpeechTokenizer> {
-  const [dizione, dictionary] = await Promise.all([
-    import('../vendor/tts/dizione-en.mjs'),
-    download(englishDictionary),
-  ]);
-  const phonemizer = await dizione.fromGGUF(dizione.readGGUF(dictionary));
-  return text => {
-    try { return phonemizer.phonemize(text); }
-    catch (error) {
-      if (error instanceof Error && error.message === 'the text has nothing to pronounce') return null;
-      throw error;
-    }
-  };
 }
 
 async function loadPortuguese(): Promise<SpeechTokenizer> {
@@ -86,21 +82,126 @@ def speech_tokens_json(text):
   return text => JSON.parse(tokenize(text)) as SpeechTokens | null;
 }
 
-async function loadVoice(language: SpeechLanguage) {
-  const path = `${runtime}ort.wasm.min.mjs`;
-  const portuguese = language === 'pt-BR';
-  const [ort, model, tokenize] = await Promise.all([
-    import(/* @vite-ignore */ path) as Promise<Ort>,
-    download(portuguese ? portugueseModel : englishModel, portuguese ? portugueseModelHash : undefined),
-    portuguese ? loadPortuguese() : loadEnglish(),
+function intTensor(ort: Ort, values: readonly number[], shape: number[]) {
+  return new ort.Tensor('int64', BigInt64Array.from(values, value => BigInt(value)), shape);
+}
+
+function scalar(ort: Ort, value: number) {
+  return new ort.Tensor('float32', Float32Array.of(value), [1]);
+}
+
+async function runWaveform(session: Session, inputs: Record<string, Tensor>, outputName: string) {
+  let output: Record<string, Tensor> | undefined;
+  try {
+    output = await session.run(inputs);
+    return Float32Array.from(output[outputName].data);
+  } finally {
+    for (const tensor of Object.values(inputs)) tensor.dispose();
+    for (const tensor of Object.values(output ?? {})) tensor.dispose();
+  }
+}
+
+async function loadBroca(ort: Ort): Promise<Voice> {
+  const [model, tokenize] = await Promise.all([
+    download(portugueseModel, portugueseModelHash),
+    loadPortuguese(),
   ]);
+  const session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'] });
+  return {
+    tokenize,
+    synthesize({ ids, stress }) {
+      if (!stress) throw new Error('Tiny Broca requires stress values');
+      const shape = [1, ids.length];
+      return runWaveform(session, {
+        tokens: intTensor(ort, ids, shape),
+        stress: intTensor(ort, stress, shape),
+        voice: intTensor(ort, [0], [1]),
+        speed: scalar(ort, 1),
+        pitch_shift: scalar(ort, 0),
+        pitch_range: scalar(ort, 1),
+      }, 'audio');
+    },
+  };
+}
+
+const tiedPhonemes = new Map(Object.entries({
+  'a^ɪ': 'I', 'a^ʊ': 'W', 'd^z': 'ʣ', 'd^ʒ': 'ʤ', 'e^ɪ': 'A', 'o^ʊ': 'O',
+  'ə^ʊ': 'Q', 's^s': 'S', 't^s': 'ʦ', 't^ʃ': 'ʧ', 'ɔ^ɪ': 'Y',
+}));
+
+async function loadParadeeTokenizer(locale: string, vocab: ParadeeConfig['vocab']): Promise<SpeechTokenizer> {
+  const path = `${spellophone}dist/browser.js`;
+  const [{ createEspeak }, { toMisaki }] = await Promise.all([
+    import(/* @vite-ignore */ path) as Promise<Spellophone>,
+    import('../vendor/tts/paradee-misaki.mjs'),
+  ]);
+  const espeak = await createEspeak({
+    dataUrl: `${spellophone}espeak-ng-data/`,
+    languages: [locale.split('-')[0]],
+  });
+  await espeak.loadVoice(locale);
+  return text => {
+    // eSpeak transcribes speech without punctuation. Keep the pauses for Paradee.
+    const sections = text.split(/([;:!?—…“”()"।॥]+|(?<!\d)[.,]|[.,](?!\d))/u);
+    const ids = [0];
+    let spoken = false;
+    for (const [index, section] of sections.entries()) {
+      if (index % 2) {
+        for (const mark of section.replace(/[।॥]/gu, '.')) {
+          if (vocab[mark] !== undefined) ids.push(vocab[mark]);
+        }
+        continue;
+      }
+      const phrase = section.trim();
+      if (!/[\p{L}\p{N}]/u.test(phrase)) continue;
+      const ipa = espeak.phonemes(phrase, { separator: '^', tie: true })
+        .replace(/\([a-z]{2,3}(?:-[a-z0-9]+)*\)/gi, '').replace(/\s+/gu, ' ').trim();
+      const phonemes = locale.startsWith('en-')
+        ? toMisaki(ipa.replaceAll('^', ''), locale === 'en-GB')
+        : ipa.replace(/[^\s]\^[^\s]/gu, pair => tiedPhonemes.get(pair) ?? pair).replace(/[\^-]/gu, '');
+      if (!phonemes) continue;
+      const spaced = section.replace(phrase, () => phonemes);
+      for (const phone of spaced) {
+        if (vocab[phone] !== undefined) ids.push(vocab[phone]);
+      }
+      spoken = true;
+    }
+    return spoken ? { ids: [...ids, 0] } : null;
+  };
+}
+
+async function loadParadee(ort: Ort, voice: Exclude<SpeechVoice, 'F1'>): Promise<Voice> {
+  const [model, configBytes] = await Promise.all([
+    download(`${paradee}onnx/paradee_int8.onnx`),
+    download(`${paradee}config.json`),
+  ]);
+  const { voices, vocab } = JSON.parse(new TextDecoder().decode(configBytes)) as ParadeeConfig;
+  const index = voices.indexOf(voice);
+  if (index < 0) throw new Error('Voice missing from Paradee configuration');
+  const [session, tokenize] = await Promise.all([
+    ort.InferenceSession.create(model, { executionProviders: ['wasm'] }),
+    loadParadeeTokenizer(POST_VOICES[voice].locale, vocab),
+  ]);
+  return {
+    tokenize,
+    synthesize: ({ ids }) => runWaveform(session, {
+      input_ids: intTensor(ort, ids, [1, ids.length]),
+      voice: intTensor(ort, [index], [1]),
+      speed: scalar(ort, 1),
+    }, 'waveform'),
+  };
+}
+
+async function loadVoice(voice: SpeechVoice): Promise<Voice> {
+  const path = `${runtime}ort.wasm.min.mjs`;
+  const ort = await import(/* @vite-ignore */ path) as Ort;
   ort.env.wasm.wasmPaths = runtime;
   ort.env.wasm.numThreads = 1;
-  return { ort, tokenize, session: await ort.InferenceSession.create(model, { executionProviders: ['wasm'] }) };
+  return voice === 'F1' ? loadBroca(ort) : loadParadee(ort, voice);
 }
 
 function* tokenizeChunks(text: string, tokenize: SpeechTokenizer): Generator<SpeechTokens> {
-  const tokens = tokenize(/[.!?…]["')\]]*$/u.test(text) ? text : `${text}.`);
+  const tokens = tokenize(/[.!?…।॥]["')\]]*$/u.test(text) ? text : `${text}.`);
   if (!tokens) return;
   if (tokens.ids.length <= 480) {
     yield tokens;
@@ -117,25 +218,10 @@ function* tokenizeChunks(text: string, tokenize: SpeechTokenizer): Generator<Spe
   yield* tokenizeChunks(text.slice(start.length).trim(), tokenize);
 }
 
-async function synthesize(text: string, voice: Awaited<ReturnType<typeof loadVoice>>) {
-  const { ort, tokenize, session } = voice;
+async function synthesize(text: string, voice: Voice) {
   const clips: Float32Array[] = [];
-  for (const tokens of tokenizeChunks(text, tokenize)) {
-    const ints = (values: readonly number[], dimensions: number[]) =>
-      new ort.Tensor('int64', BigInt64Array.from(values, value => BigInt(value)), dimensions);
-    const scalar = (value: number) => new ort.Tensor('float32', Float32Array.of(value), [1]);
-    const shape = [1, tokens.ids.length];
-    const output = await session.run({
-      tokens: ints(tokens.ids, shape),
-      stress: ints(tokens.stress, shape),
-      voice: ints([0], [1]),
-      speed: scalar(1),
-      pitch_shift: scalar(0),
-      pitch_range: scalar(1),
-    });
-    const clip = Float32Array.from(output.audio.data);
-    for (const tensor of Object.values(output)) tensor.dispose();
-    clips.push(clip);
+  for (const tokens of tokenizeChunks(text, voice.tokenize)) {
+    clips.push(await voice.synthesize(tokens));
   }
   const samples = new Float32Array(clips.reduce((total, clip) => total + clip.length, 0));
   let offset = 0;
@@ -151,11 +237,11 @@ async function synthesize(text: string, voice: Awaited<ReturnType<typeof loadVoi
   return samples;
 }
 
-let voice: Promise<Awaited<ReturnType<typeof loadVoice>>> | undefined;
+let voice: Promise<Voice> | undefined;
 scope.onmessage = async ({ data }: MessageEvent<VocaRequest>) => {
   try {
     if (data.type === 'load') {
-      voice = loadVoice(data.language);
+      voice = loadVoice(data.voice);
       await voice;
       scope.postMessage({ type: 'ready' } satisfies VocaResponse);
     } else if (voice) {

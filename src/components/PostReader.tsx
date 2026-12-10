@@ -5,7 +5,7 @@ import { BlacklistFlair } from './BlacklistFlair';
 import { CommunityUserFlair } from './CommunityUserFlair';
 import { PostCommunityLabels } from './PostCommunityLabels';
 import { PostListen } from './PostListen';
-import { suggestSpeechLanguage } from '../utils/postSpeech';
+import { suggestSpeechVoice } from '../utils/postSpeech';
 import { CommunityLink } from './CommunityLink';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -1699,7 +1699,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
                   key={`${post.author}/${post.permlink}/${activeTranslationLang ?? 'original'}`}
                   title={translatedTitle || currentPost.title}
                   html={displayedSafeHtmlContent}
-                  suggestedLanguage={suggestSpeechLanguage(currentPost.json_metadata, activeTranslationLang)}
+                  suggestedVoice={suggestSpeechVoice(currentPost.json_metadata, activeTranslationLang)}
                 />
               )}
             </div>

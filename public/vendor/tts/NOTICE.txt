@@ -1,8 +1,12 @@
 Third-party speech tokenizers.
 
-English: tiny-voca and dizione by Muhammed Nazeem, Apache-2.0.
+Paradee-8M and its bundled eSpeak-to-Misaki converter by Sahil Mahendrakar, Apache-2.0.
 
-Source: https://github.com/n4ze3m/tiny-voca/tree/8ecb8f250ef9a7fea00a885662b80053e9de81ed/js
+Source: https://github.com/sahilmahendrakar/paradee/blob/2de547e45da92840a636c499eb0782e988be1e47/web/misaki.js
+Model: https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3
+
+The browser loads Spellophone, based on eSpeak NG, from jsDelivr when a Paradee voice is used.
+Source (GPL-3.0-or-later): https://github.com/Spelling-Creator/spellophone
 
 Brazilian Portuguese: Tiny Broca by brenorb, Apache-2.0.
 The bundled tokenizer is the unmodified text.py from Tiny Broca v1.1.1.

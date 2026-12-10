@@ -1,17 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { splitSpeech, suggestSpeechLanguage } from './postSpeech';
+import { splitSpeech, suggestSpeechVoice } from './postSpeech';
 
-describe('suggestSpeechLanguage', () => {
+describe('suggestSpeechVoice', () => {
   it('uses the translation language before the metadata of the original', () => {
-    expect(suggestSpeechLanguage('{"language":"en"}', 'pt')).toBe('pt-BR');
-    expect(suggestSpeechLanguage({ language: 'pt-BR' }, 'es')).toBe('');
+    expect(suggestSpeechVoice('{"language":"en"}', 'pt')).toBe('F1');
+    expect(suggestSpeechVoice({ language: 'pt-BR' }, 'es')).toBe('em_alex');
   });
 
   it('uses explicit metadata and recognises tags for Brazilian Portuguese', () => {
-    expect(suggestSpeechLanguage({ lang: 'en-GB' }, null)).toBe('en');
-    expect(suggestSpeechLanguage({ language: 'pt-PT' }, null)).toBe('');
-    expect(suggestSpeechLanguage({ tags: ['hive', 'ptbr'] }, null)).toBe('pt-BR');
-    expect(suggestSpeechLanguage('invalid JSON', null)).toBe('en');
+    expect(suggestSpeechVoice({ lang: 'en-GB' }, null)).toBe('bf_isabella');
+    expect(suggestSpeechVoice({ language: 'pt-PT' }, null)).toBe('');
+    expect(suggestSpeechVoice({ tags: ['hive', 'ptbr'] }, null)).toBe('F1');
+    expect(suggestSpeechVoice('invalid JSON', null)).toBe('af_heart');
+    expect(suggestSpeechVoice({ language: 'fr_CA' }, null)).toBe('ff_siwis');
+    expect(suggestSpeechVoice({ language: 'hi-IN' }, null)).toBe('hf_alpha');
   });
 });
 

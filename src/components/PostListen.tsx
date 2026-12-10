@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Headphones, Loader2, Pause, Play, Square } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import type { VocaRequest, VocaResponse } from '../services/tinyVoca.worker';
-import { speechText, splitSpeech, type SpeechLanguage } from '../utils/postSpeech';
+import { POST_VOICES, speechText, splitSpeech, type SpeechVoice } from '../utils/postSpeech';
 
 type Playback = { worker: Worker; audio: AudioContext; cancel: AbortController };
 type Phase = 'idle' | 'loading' | 'playing' | 'paused';
@@ -61,14 +61,14 @@ function playClip({ audio, cancel }: Playback, samples: Float32Array<ArrayBuffer
   });
 }
 
-export function PostListen({ title, html, suggestedLanguage }: {
+export function PostListen({ title, html, suggestedVoice }: {
   title: string;
   html: string;
-  suggestedLanguage: SpeechLanguage | '';
+  suggestedVoice: SpeechVoice | '';
 }) {
   const { locale } = useI18n();
   const pt = locale === 'pt';
-  const [language, setLanguage] = useState(suggestedLanguage);
+  const [voice, setVoice] = useState(suggestedVoice);
   const [phase, setPhase] = useState<Phase>('idle');
   const [error, setError] = useState<'failed' | 'empty' | null>(null);
   const active = useRef<Playback | null>(null);
@@ -81,7 +81,7 @@ export function PostListen({ title, html, suggestedLanguage }: {
   };
 
   const listen = async () => {
-    if (!language || phase === 'loading') return;
+    if (!voice || phase === 'loading') return;
     const previous = active.current;
     if (previous) {
       const pause = phase === 'playing';
@@ -101,7 +101,7 @@ export function PostListen({ title, html, suggestedLanguage }: {
     let audio: AudioContext | undefined;
     let playback: Playback | undefined;
     try {
-      const chunks = splitSpeech(speechText(title, html), language);
+      const chunks = splitSpeech(speechText(title, html), POST_VOICES[voice].locale);
       if (!chunks.length) {
         setError('empty');
         return;
@@ -114,7 +114,7 @@ export function PostListen({ title, html, suggestedLanguage }: {
       setPhase('loading');
       await audio.resume();
       const current = playback;
-      await requestVoice(current, { type: 'load', language });
+      await requestVoice(current, { type: 'load', voice });
 
       const render = (text: string) => requestVoice(current, { type: 'speak', text }).then(result => {
         if (result.type !== 'audio') throw new Error('Expected audio from voice worker');
@@ -154,7 +154,7 @@ export function PostListen({ title, html, suggestedLanguage }: {
         type="button"
         className={control}
         onClick={() => void listen()}
-        disabled={!language || phase === 'loading'}
+        disabled={!voice || phase === 'loading'}
         title={pt ? 'Leitura no dispositivo' : 'On-device reading'}
       >
         <Icon aria-hidden="true" className={`size-4 ${phase === 'loading' ? 'motion-safe:animate-spin' : ''}`} />
@@ -167,26 +167,27 @@ export function PostListen({ title, html, suggestedLanguage }: {
       )}
       <select
         className={`${control} bg-white dark:bg-slate-900`}
-        aria-label={pt ? 'Idioma da leitura' : 'Reading language'}
-        value={language}
+        aria-label={pt ? 'Voz da leitura' : 'Reading voice'}
+        value={voice}
         onChange={event => {
           stop();
           setError(null);
-          setLanguage(event.target.value as SpeechLanguage);
+          setVoice(event.target.value as SpeechVoice);
         }}
       >
-        {!language && <option value="" disabled>{pt ? 'Escolha o idioma' : 'Choose language'}</option>}
-        <option value="en">English</option>
-        <option value="pt-BR">Português (BR)</option>
+        {!voice && <option value="" disabled>{pt ? 'Escolha a voz' : 'Choose voice'}</option>}
+        {Object.entries(POST_VOICES).map(([id, option]) => (
+          <option key={id} value={id}>{option.label}</option>
+        ))}
       </select>
       {phase !== 'idle' && (
         <a
           className="text-[11px] text-slate-500 hover:underline dark:text-slate-400"
-          href={language === 'pt-BR' ? 'https://huggingface.co/brenorb/tiny-broca' : 'https://huggingface.co/oddadmix/tiny-voca-english'}
+          href={voice === 'F1' ? 'https://huggingface.co/brenorb/tiny-broca' : 'https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3'}
           target="_blank"
           rel="noreferrer"
         >
-          {language === 'pt-BR' ? 'Tiny Broca · brenorb' : 'tiny-voca-english · oddadmix'}
+          {voice === 'F1' ? 'Tiny Broca · brenorb' : 'Paradee-8M v1.3'}
         </a>
       )}
       {error && (
