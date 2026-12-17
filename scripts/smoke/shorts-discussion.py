@@ -129,19 +129,21 @@ def json_test(b,w):
     direct=p.get_by_label('Reply to @alice',exact=True)
     direct.fill('JSON direct fixture')
     p.get_by_role('button',name='Publish reply',exact=True).click()
-    expect(p.get_by_text('JSON direct fixture',exact=True)).to_be_visible()
+    expect(p.locator('p').filter(has_text=re.compile(r'^JSON direct fixture$'))).to_be_visible()
     assert p.evaluate("JSON.parse(window.snapOps.at(-1)[1].json).parent")==JSON_ROOT
     p.get_by_text('JSON direct fixture',exact=True).locator('xpath=ancestor::div[contains(@class,"border-l")][1]').get_by_role('button',name=re.compile(r'^0\s*Reply$')).click()
     nested=p.get_by_label('Reply to @bob',exact=True)
     nested.fill('JSON nested fixture')
     p.get_by_role('button',name='Publish reply',exact=True).click()
-    expect(p.get_by_text('JSON nested fixture',exact=True)).to_be_visible()
+    expect(p.locator('p').filter(has_text=re.compile(r'^JSON nested fixture$'))).to_be_visible()
     event=p.evaluate("JSON.parse(window.snapOps.at(-1)[1].json)")
     assert event['parent']['author']=='bob'
     parent_id=event['parent']['id']
+    # Wait for the Keychain callback to persist the reply before leaving the page.
+    p.wait_for_function("""() => JSON.parse(localStorage.getItem('nebulosa:json-shorts:published:v1:bob') || '[]').some(row => row.event.body === 'JSON nested fixture')""")
     # Loading a focused node from its normal share route counts its own subtree.
     p.goto(BASE+'/snaps?'+urlencode({'snap':'alice/'+ROOT,'focus':'bob/'+parent_id}))
-    expect(p.get_by_text('JSON nested fixture',exact=True)).to_be_visible()
+    expect(p.locator('p').filter(has_text=re.compile(r'^JSON nested fixture$'))).to_be_visible()
     expect(p.get_by_text('Other branch fixture',exact=True)).to_have_count(0)
     expect(p.get_by_role('button',name=re.compile(r'^1\s*Reply$')).first).to_be_visible()
     assert not a.errors,a.errors
