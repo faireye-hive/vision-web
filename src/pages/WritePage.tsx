@@ -1,3 +1,4 @@
+import { getHiveKeychain } from '../services/keychainBridge';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -601,7 +602,7 @@ export const WritePage: React.FC<WritePageProps> = ({
         publishedBody = encrypted.result;
       }
 
-      window.hive_keychain!.requestPost!(
+      getHiveKeychain()!.requestPost!(
         currentUser.username,
         title.trim(),
         publishedBody,

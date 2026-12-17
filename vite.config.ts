@@ -4,6 +4,32 @@ import tailwindcss from '@tailwindcss/vite';
 import fs from 'node:fs';
 import path from 'node:path';
 
+/** Keep the policy on static hosts, including the generated SPA fallback.
+ * Only Vite's development server needs its inline React refresh preamble. */
+function browserSecurityPolicy(): Plugin {
+  return {
+    name: 'nebulosa-browser-security-policy',
+    transformIndexHtml: {
+      order: 'pre',
+      handler(_html, { server }) {
+        const directives = [
+          "base-uri 'none'",
+          "object-src 'none'",
+          "img-src 'self' data: blob: https://wsrv.nl",
+          "worker-src 'self'",
+          'frame-src https://www.youtube-nocookie.com https://www.bitchute.com',
+          ...(!server ? ["script-src 'self'", "script-src-attr 'none'"] : []),
+        ];
+        return [{
+          tag: 'meta',
+          attrs: { 'http-equiv': 'Content-Security-Policy', content: directives.join('; ') },
+          injectTo: 'head-prepend',
+        }];
+      },
+    },
+  };
+}
+
 /**
  * Copies dist/index.html to dist/404.html after build.
  * Enables static hosts like Render and GitHub Pages that fallback to 404.html
@@ -26,6 +52,7 @@ function spaFallbackPlugin(): Plugin {
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [
+    browserSecurityPolicy(),
     react(),
     tailwindcss(),
     spaFallbackPlugin()
