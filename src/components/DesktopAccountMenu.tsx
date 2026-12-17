@@ -1,3 +1,5 @@
+import { useAuth } from '../context/AuthContext';
+import { VotingPowerAvatar, useVotingPowerLabel } from './VotingPowerAvatar';
 import React, { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, Bell, Bookmark, ChevronDown, ChevronRight, Compass, Layers, LogOut, MessageSquare, Moon, Settings, ShieldCheck, SlidersHorizontal, Sun, Wifi, Zap } from 'lucide-react';
@@ -31,6 +33,8 @@ const icon = 'h-5 w-5 shrink-0 text-slate-500 dark:text-slate-400';
 
 export function DesktopAccountMenu({ user, unreadCount, nodePing, isDark, onClose, onOpenProfile, onOpenCommunities, onOpenManageCommunities, onOpenManageFollowing, onOpenNotifications, onOpenNodes, onOpenStats, onToggleTheme, onLogout }: DesktopAccountMenuProps) {
   const { t } = useI18n();
+  const { votingPower } = useAuth();
+  const votingPowerLabel = useVotingPowerLabel(votingPower);
   const blacklist = useBlacklistFlair();
   const profileRef = useRef<HTMLButtonElement>(null);
 
@@ -52,16 +56,19 @@ export function DesktopAccountMenu({ user, unreadCount, nodePing, isDark, onClos
       className="absolute end-0 z-50 mt-2 flex max-h-[calc(100dvh-5rem)] w-[22rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 text-slate-900 shadow-xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
     >
       <button ref={profileRef} type="button" onClick={() => activate(onOpenProfile)} title={t('menu.viewProfile')} className={`${row} shrink-0 gap-3 px-2 py-2`}>
-        <img
-          src={getProxiedHiveAvatarUrl(user.avatar, user.username)}
-          alt=""
-          referrerPolicy="no-referrer"
-          className="h-9 w-9 shrink-0 rounded-full object-cover bg-slate-100 dark:bg-slate-800"
-          onError={(event) => handleImageFallback(event, getHiveAvatarUrl(user.username))}
-        />
+        <VotingPowerAvatar className="size-11" value={votingPower}>
+          <img
+            src={getProxiedHiveAvatarUrl(user.avatar, user.username, 'small')}
+            alt=""
+            referrerPolicy="no-referrer"
+            onError={(event) => handleImageFallback(event, getHiveAvatarUrl(user.username, 'small'))}
+            className="size-full object-cover"
+          />
+        </VotingPowerAvatar>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-base font-normal tracking-[0.03em] text-slate-800 dark:text-slate-100">@{user.username}</span>
           <span className="mt-0.5 flex items-center gap-1 text-sm font-normal tracking-[0.03em] text-slate-600 dark:text-slate-400"><ShieldCheck className="h-4 w-4" />{user.isDemo ? t('menu.demo') : t('menu.keychain')}</span>
+          <span className={`block text-xs font-medium tabular-nums ${votingPower === null ? 'text-slate-500 dark:text-slate-400' : 'text-emerald-700 dark:text-emerald-300'}`}>{votingPowerLabel}</span>
         </span>
         <ChevronRight className={icon} />
       </button>

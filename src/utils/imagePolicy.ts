@@ -24,6 +24,9 @@ export const ALLOWED_IMAGE_DOMAINS = [
 ] as const;
 
 const PROXY_ORIGIN = 'https://wsrv.nl';
+// Blossom hosts serving public post images. Their parent domains, and
+// subdomains of these image endpoints, are not implicitly trusted.
+const EXACT_IMAGE_HOSTS = new Set(['blossom.mypathtofire.de', 'blossom.mptfire.de']);
 
 function parseWebUrl(value: string): URL | null {
   if (!/^https?:\/\//i.test(value) || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
@@ -54,7 +57,7 @@ function validatedImageSource(value: unknown): URL | null {
     if (!source) return null;
   }
   const host = source.hostname;
-  return ALLOWED_IMAGE_DOMAINS.some(domain => host === domain || host.endsWith('.' + domain))
+  return (EXACT_IMAGE_HOSTS.has(host) || ALLOWED_IMAGE_DOMAINS.some(domain => host === domain || host.endsWith('.' + domain)))
     ? source : null;
 }
 

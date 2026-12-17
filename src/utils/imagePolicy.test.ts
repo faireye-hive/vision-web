@@ -55,3 +55,15 @@ describe('post thumbnails and gallery', () => {
     expect(getPostGallery({ body: '![Lake](https://example.org/img.png)' })).toEqual([]);
   });
 });
+
+describe('Blossom post images', () => {
+  it.each(['blossom.mypathtofire.de', 'blossom.mptfire.de'])('allows %s only through the existing proxy', host => {
+    const source = 'https://' + host + '/photo.webp';
+    const proxied = new URL(getSafeImageUrl(source)!);
+    expect(proxied.origin).toBe('https://wsrv.nl');
+    expect(proxied.searchParams.get('url')).toBe(source);
+    expect(proxied.searchParams.has('default')).toBe(false);
+    expect(getSafeImageUrl('https://' + host.replace('blossom.', '') + '/photo.webp')).toBeNull();
+    expect(getSafeImageUrl('https://other.' + host + '/photo.webp')).toBeNull();
+  });
+});

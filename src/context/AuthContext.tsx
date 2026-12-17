@@ -1,9 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { CurrentUser, KeychainService } from '../services/keychain';
-import { getFollowing, getMutedAccounts, getSubscriptions } from '../services/hiveApi';
+import { VOTE_PUBLISHED_EVENT } from '../utils/authEvents';
+import { accountVotingPower } from '../utils/votingPower';
+import { pollWhileVisible } from '../utils/visiblePolling';
+import { getAccount, getFollowing, getMutedAccounts, getSubscriptions } from '../services/hiveApi';
 
 export interface AuthContextType {
   currentUser: CurrentUser | null;
+  votingPower: number | null;
   setCurrentUser: (user: CurrentUser | null) => void;
   login: (user: CurrentUser) => void;
   logout: () => void;
@@ -28,6 +32,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(() => {
     return KeychainService.getCurrentUser();
   });
+
+  const viewer = currentUser?.username.trim().toLowerCase();
+  const [mana, setMana] = useState<{ username: string; value: number | null } | null>(null);
+  const votingPower = mana?.username === viewer && mana ? mana.value : null;
+  useEffect(() => {
+    setMana(null);
+    if (!viewer) return;
+    let active = true;
+    let reading = false;
+    let voteTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshMana = async () => {
+      if (reading || !active || document.visibilityState === 'hidden') return;
+      reading = true;
+      try {
+        const row = await getAccount(viewer, true).catch(() => null);
+        if (active) setMana({ username: viewer, value: row?.name === viewer ? accountVotingPower(row) : null });
+      } finally {
+        reading = false;
+      }
+    };
+    // One visible-tab poll shared by all avatars. Coalesce consecutive votes
+    // and give the RPC node one block to reflect the confirmed operation.
+    const stop = pollWhileVisible(refreshMana, 60_000);
+    const afterVote = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== viewer) return;
+      clearTimeout(voteTimer);
+      voteTimer = setTimeout(() => { void refreshMana(); }, 3500);
+    };
+    window.addEventListener(VOTE_PUBLISHED_EVENT, afterVote);
+    return () => {
+      active = false;
+      stop();
+      clearTimeout(voteTimer);
+      window.removeEventListener(VOTE_PUBLISHED_EVENT, afterVote);
+    };
+  }, [viewer]);
 
   const [followingUsersList, setFollowingUsersList] = useState<string[]>([]);
   const [mutedUsersList, setMutedUsersList] = useState<string[]>([]);
@@ -169,6 +209,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo(
     () => ({
       currentUser,
+      votingPower,
       setCurrentUser,
       login,
       logout,
@@ -188,6 +229,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       currentUser,
+      votingPower,
       login,
       logout,
       followingUsersList,

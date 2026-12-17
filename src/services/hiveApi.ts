@@ -97,6 +97,11 @@ export interface HiveAccount {
   received_vesting_shares: string;
   post_count: number;
   voting_power: number;
+  voting_manabar?: { current_mana: string | number; last_update_time: string | number };
+  vesting_withdraw_rate?: string;
+  to_withdraw?: string | number;
+  withdrawn?: string | number;
+  next_vesting_withdrawal?: string;
   last_vote_time: string;
   last_post?: string;
   posting?: any;
