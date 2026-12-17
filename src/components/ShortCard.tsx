@@ -461,7 +461,7 @@ export const ShortCard: React.FC<ShortCardProps> = React.memo(({
                   upvoted ? 'fill-rose-600 dark:fill-rose-400 stroke-rose-600 dark:stroke-rose-400' : ''
                 }`}
               />
-              <span>{upvoted ? 'Voted' : 'Vote'}</span>
+              <span className="shorts-action-compact">{upvoted ? 'Voted' : 'Vote'}</span>
             </button>
 
             {/* Free Markdown-Preserving Translation Dropdown */}
@@ -511,7 +511,7 @@ export const ShortCard: React.FC<ShortCardProps> = React.memo(({
               className="shorts-action-button flex items-center gap-1 min-h-9 py-1 px-1.5 rounded-xl hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/30 transition cursor-pointer"
             >
               <Share2 className="w-4 h-4 -scale-x-100" />
-              <span>Resnap</span>
+              <span className="shorts-action-compact">Resnap</span>
             </button>
 
             {/* Share Link */}
@@ -519,6 +519,7 @@ export const ShortCard: React.FC<ShortCardProps> = React.memo(({
               type="button"
               onClick={handleCopyLink}
               title="Copy share link"
+              aria-label={copied ? 'Copied' : 'Copy share link'}
               className="shorts-action-button flex items-center gap-1 min-h-9 py-1 px-1.5 rounded-xl hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
             >
               {copied ? (
