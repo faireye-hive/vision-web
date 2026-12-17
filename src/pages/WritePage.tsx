@@ -1,3 +1,5 @@
+import './WritePage.css';
+import { useI18n } from '../i18n/I18nContext';
 import { getHiveKeychain } from '../services/keychainBridge';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -21,9 +23,9 @@ import {
   Globe,
   Tag,
   Coins,
-  FileText,
+  PanelTop,
+  PenLine,
   ChevronDown,
-  ChevronUp,
   Clock,
   Layers,
   X,
@@ -119,8 +121,9 @@ function readDraft(key: string, fallback = '') {
 function writeDraft(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch {
-    // storage cheio/desativado: o rascunho só fica em memória
+    return false;
   }
 }
 
@@ -128,6 +131,18 @@ function removeDraft(key: string) {
   try {
     localStorage.removeItem(key);
   } catch {}
+}
+
+async function findPostingKeychain() {
+  // CSP bridge discovery is asynchronous; wait briefly for an extension
+  // acknowledgement without sending or retrying any signing request.
+  let provider = getHiveKeychain(true);
+  for (const delay of [100, 150, 250, 250]) {
+    if (provider?.requestPost) break;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    provider = getHiveKeychain();
+  }
+  return provider;
 }
 
 function buildCommentOptions(author: string, permlink: string, payout: PayoutOption) {
@@ -142,8 +157,7 @@ function buildCommentOptions(author: string, permlink: string, payout: PayoutOpt
   });
 }
 
-const selectClass =
-  'w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-gray-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/40';
+const selectClass = 'write-settings-input';
 
 export const WritePage: React.FC<WritePageProps> = ({
   onClose,
@@ -152,9 +166,30 @@ export const WritePage: React.FC<WritePageProps> = ({
   defaultCommunity = '',
   joinedCommunities = {}
 }) => {
+  const { locale } = useI18n();
+  const pt = locale === 'pt';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const submitLock = useRef(false);
+  const closeAfterPublish = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const writerActive = useRef(false);
+  const writerAccount = useRef(currentUser?.username);
+  writerAccount.current = currentUser?.username;
+  useEffect(() => {
+    writerActive.current = true;
+    return () => {
+      writerActive.current = false;
+      clearTimeout(closeAfterPublish.current);
+    };
+  }, []);
+  const optionsButtonRef = useRef<HTMLButtonElement>(null);
+  const focusSettingsRef = useRef<string | null>(null);
   const [mobilePane, setMobilePane] = useState<'edit' | 'preview'>('edit');
   const [showOptions, setShowOptions] = useState(!!defaultCommunity);
+  useEffect(() => {
+    if (currentUser && !currentUser.isDemo) getHiveKeychain();
+  }, [currentUser]);
+  const [draftStored, setDraftStored] = useState<boolean | null>(null);
 
   const [title, setTitle] = useState(() => readDraft(DRAFT_KEYS.title));
   const [body, setBody] = useState(() => readDraft(DRAFT_KEYS.body));
@@ -185,6 +220,7 @@ export const WritePage: React.FC<WritePageProps> = ({
   const [communities, setCommunities] = useState<HiveCommunity[]>([]);
   const [trendingTagNames, setTrendingTagNames] = useState<string[]>([]);
   const [showTagSuggestions, setShowTagSuggestions] = useState(false);
+  const [activeTagSuggestion, setActiveTagSuggestion] = useState(-1);
   const [subscribedCommunityTitles, setSubscribedCommunityTitles] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -196,16 +232,55 @@ export const WritePage: React.FC<WritePageProps> = ({
   }, []);
 
   useEffect(() => {
-    writeDraft(DRAFT_KEYS.title, title);
-    writeDraft(DRAFT_KEYS.body, body);
-    writeDraft(DRAFT_KEYS.encryptBody, String(encryptBody));
-    writeDraft(DRAFT_KEYS.encryptRecipient, encryptRecipient);
-    writeDraft(DRAFT_KEYS.tags, tagsInput);
-    writeDraft(DRAFT_KEYS.category, blogCategory);
-    writeDraft(DRAFT_KEYS.permlink, customPermlink);
-    writeDraft(DRAFT_KEYS.payout, payoutOption);
-    writeDraft(DRAFT_KEYS.lang, language);
+    const saved = [
+      writeDraft(DRAFT_KEYS.title, title),
+      writeDraft(DRAFT_KEYS.body, body),
+      writeDraft(DRAFT_KEYS.encryptBody, String(encryptBody)),
+      writeDraft(DRAFT_KEYS.encryptRecipient, encryptRecipient),
+      writeDraft(DRAFT_KEYS.tags, tagsInput),
+      writeDraft(DRAFT_KEYS.category, blogCategory),
+      writeDraft(DRAFT_KEYS.permlink, customPermlink),
+      writeDraft(DRAFT_KEYS.payout, payoutOption),
+      writeDraft(DRAFT_KEYS.lang, language),
+    ];
+    setDraftStored(saved.every(Boolean));
   }, [title, body, encryptBody, encryptRecipient, tagsInput, blogCategory, customPermlink, payoutOption, language]);
+
+  const focusWriteField = useCallback((id: string) => {
+    const field = document.getElementById(id);
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ block: 'nearest' });
+  }, []);
+
+  const openOptions = useCallback((field?: string) => {
+    const target = field || 'write-options-title';
+    if (showOptions) {
+      focusWriteField(target);
+      return;
+    }
+    focusSettingsRef.current = target;
+    setShowOptions(true);
+  }, [focusWriteField, showOptions]);
+
+  useEffect(() => {
+    if (!showOptions || !focusSettingsRef.current) return;
+    focusWriteField(focusSettingsRef.current);
+    focusSettingsRef.current = null;
+  }, [focusWriteField, showOptions]);
+
+  const closeOptions = () => {
+    setShowOptions(false);
+    optionsButtonRef.current?.focus();
+  };
+
+  const switchPane = (pane: 'edit' | 'preview') => {
+    setMobilePane(pane);
+    setSelectedText(null);
+    if ((workspaceRef.current?.getBoundingClientRect().top ?? 0) < 150) {
+      requestAnimationFrame(() => workspaceRef.current?.scrollIntoView({ block: 'start' }));
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -494,8 +569,36 @@ export const WritePage: React.FC<WritePageProps> = ({
     Object.values(DRAFT_KEYS).forEach(removeDraft);
   };
 
+  const blockedByCommunity = selectedCommunity
+    ? communityLoading ? 'Loading community settings…'
+      : communityError || !communityFeatures ? 'Community settings are unavailable. Open Publish Options to retry.'
+      : !communityCategory ? 'Choose a category before publishing to this community.' : ''
+    : '';
+  const publishHint = currentUser?.isDemo ? (pt ? 'O modo demo é somente leitura.' : 'Demo mode is read-only.')
+    : !title.trim() || !body.trim() ? (pt ? 'Preencha o título e o corpo do artigo para publicar.' : 'Add a title and article body to publish.')
+    : blockedByCommunity || (currentUser
+      ? (pt ? 'A Hive Keychain vai pedir sua confirmação.' : 'Hive Keychain asks you to approve publication.')
+      : (pt ? 'Entre com a Hive Keychain para publicar.' : 'Sign in with Hive Keychain to publish.'));
+
   const handlePublish = useCallback(async () => {
-    if (isSubmitting) return;
+    if (submitLock.current || isSubmitting) return;
+    if (!title.trim()) {
+      setErrorMessage('Please add a title before publishing.');
+      setMobilePane('edit');
+      requestAnimationFrame(() => focusWriteField('write-title'));
+      return;
+    }
+    if (!body.trim()) {
+      setErrorMessage('Please write some content before publishing.');
+      setMobilePane('edit');
+      requestAnimationFrame(() => focusWriteField('post-editor-textarea'));
+      return;
+    }
+    if (blockedByCommunity) {
+      setErrorMessage(blockedByCommunity);
+      openOptions(communityFeatures && !communityCategory ? 'write-community-category' : 'write-options-title');
+      return;
+    }
     if (!currentUser) {
       onRequireLogin();
       return;
@@ -504,33 +607,24 @@ export const WritePage: React.FC<WritePageProps> = ({
       setErrorMessage('Demo mode is read-only. Connect with Hive Keychain to publish.');
       return;
     }
-    if (!title.trim()) {
-      setErrorMessage('Please add a title before publishing.');
-      return;
-    }
-    if (!body.trim()) {
-      setErrorMessage('Please write some content before publishing.');
-      return;
-    }
-    if (selectedCommunity && !communityCategory) {
-      setErrorMessage('Choose a category before publishing to this community.');
-      document.getElementById('write-community-category')?.focus();
-      return;
-    }
     const requestedPermlink = customPermlink.trim();
     if (requestedPermlink && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(requestedPermlink)) {
       setErrorMessage('Permlink must use lowercase letters, numbers, and single hyphens between words.');
-      document.getElementById('write-custom-permlink')?.focus();
+      openOptions('write-custom-permlink');
       return;
     }
     if (requestedPermlink.length > 256) {
       setErrorMessage('Permlink must be 256 characters or fewer.');
-      document.getElementById('write-custom-permlink')?.focus();
+      openOptions('write-custom-permlink');
       return;
     }
 
+    submitLock.current = true;
     setErrorMessage(null);
+    setSuccessMessage(null);
+    setSelectedText(null);
     setIsSubmitting(true);
+    const stillAuthoring = () => writerActive.current && writerAccount.current === currentUser.username;
 
     try {
       if (requestedPermlink) {
@@ -579,11 +673,9 @@ export const WritePage: React.FC<WritePageProps> = ({
         ...(language ? { languages: [language] } : {})
       });
 
-      if (!KeychainService.isInstalled()) {
-        setIsSubmitting(false);
-        setSuccessMessage('Draft saved locally. Install Hive Keychain extension to publish on the Hive blockchain.');
-        return;
-      }
+      const keychain = await findPostingKeychain();
+      if (!stillAuthoring()) throw new Error('Publication cancelled because the writer session changed.');
+      if (!keychain?.requestPost) throw new Error('Hive Keychain is required to publish. Nothing was posted.');
 
       let publishedBody = body;
       if (encryptBody) {
@@ -602,7 +694,8 @@ export const WritePage: React.FC<WritePageProps> = ({
         publishedBody = encrypted.result;
       }
 
-      getHiveKeychain()!.requestPost!(
+      if (!stillAuthoring()) throw new Error('Publication cancelled because the writer session changed.');
+      keychain.requestPost(
         currentUser.username,
         title.trim(),
         publishedBody,
@@ -612,27 +705,34 @@ export const WritePage: React.FC<WritePageProps> = ({
         permlink,
         buildCommentOptions(currentUser.username, permlink, payoutOption),
         (response) => {
-          setIsSubmitting(false);
+          if (response.success) invalidateAccountContentCache(currentUser.username);
+          if (!stillAuthoring()) {
+            submitLock.current = false;
+            if (writerActive.current) setIsSubmitting(false);
+            return;
+          }
           if (response.success) {
-            invalidateAccountContentCache(currentUser.username);
             setSuccessMessage('Successfully published to the Hive blockchain!');
             Object.values(DRAFT_KEYS).forEach(removeDraft);
-            setTimeout(onClose, 900);
+            closeAfterPublish.current = setTimeout(onClose, 900);
           } else {
+            submitLock.current = false;
+            setIsSubmitting(false);
             setErrorMessage(response.message || response.error || 'Hive Keychain failed to broadcast the post.');
           }
         }
       );
     } catch (err: unknown) {
-      setIsSubmitting(false);
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to broadcast your post.');
+      submitLock.current = false;
+      if (writerActive.current) setIsSubmitting(false);
+      if (stillAuthoring()) setErrorMessage(err instanceof Error ? err.message : 'Unable to broadcast your post.');
     }
-  }, [body, encryptBody, encryptRecipient, currentUser, language, onClose, onRequireLogin, payoutOption, selectedCommunity, communityCategory, postFlair, tagsInput, blogCategory, title, customPermlink, isSubmitting]);
+  }, [blockedByCommunity, openOptions, focusWriteField, communityFeatures, body, encryptBody, encryptRecipient, currentUser, language, onClose, onRequireLogin, payoutOption, selectedCommunity, communityCategory, postFlair, tagsInput, blogCategory, title, customPermlink, isSubmitting]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey;
-      if (!meta) return;
+      if (event.defaultPrevented || !meta || event.repeat || event.isComposing || document.querySelector('dialog[open]')) return;
       const key = event.key.toLowerCase();
       const inEditor = document.activeElement === textareaRef.current;
 
@@ -657,129 +757,64 @@ export const WritePage: React.FC<WritePageProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handlePublish, insertAtCursor]);
 
-  const wordCount = body.trim() ? body.trim().split(/\s+/).length : 0;
+  const wordCount = useMemo(() => body.trim() ? body.trim().split(/\s+/).length : 0, [body]);
   const readingMinutes = wordCount === 0 ? 0 : Math.max(1, Math.round(wordCount / 200));
-  const previewHtml = markdownToSafeHtml(
-    body || '*Start typing in Markdown to see the real-time article preview here...*'
-  );
+  const previewHtml = useMemo(() => body.trim() ? markdownToSafeHtml(body) : '', [body]);
   const languages = listKnownLanguages();
   const languageLabel = languages.find((l) => l.code === language);
 
   return (
-    <div id="write-page" className="w-full max-w-full mx-auto pb-12 animate-in fade-in duration-150">
-      <header className="bg-white/95 dark:bg-slate-950/95 backdrop-blur-md p-2.5 sm:px-4 sm:py-3 mb-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3 lg:sticky lg:top-16 lg:z-20">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl text-gray-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white transition shadow-2xs cursor-pointer"
-            title="Return to feed"
-          >
-            <ArrowLeft className="w-5 h-5" />
+    <section id="write-page" className="write-studio" aria-labelledby="write-page-title">
+      <header className="write-masthead">
+        <div className="write-masthead-main">
+          <button type="button" onClick={onClose} className="write-icon-button" aria-label="Return to feed" title="Return to feed">
+            <ArrowLeft className="size-4" aria-hidden="true" />
           </button>
-          <div>
-            <h1 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
-              <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              Article Writer
-            </h1>
-            <p className="text-[11px] text-gray-500 dark:text-slate-400">
-              {currentUser?.isDemo
-                ? `Demo mode · read-only as @${currentUser.username}`
-                : currentUser
-                  ? `Publishing as @${currentUser.username}`
-                  : 'Draft Mode (connect Keychain to publish)'}
-            </p>
+          <div className="write-masthead-title">
+            <h1 id="write-page-title">{pt ? 'Escrever artigo' : 'Article Writer'}</h1>
+            <p>{currentUser?.isDemo ? `Read-only demo · @${currentUser.username}` : currentUser ? `${pt ? 'Escrevendo como' : 'Writing as'} @${currentUser.username}` : pt ? 'Modo rascunho' : 'Draft mode'}</p>
+          </div>
+          <div className="write-masthead-actions">
+            <button type="button" ref={optionsButtonRef} onClick={() => showOptions ? closeOptions() : openOptions()}
+              aria-controls="write-options" aria-expanded={showOptions} className="write-soft-button write-options-trigger">
+              <SlidersHorizontal className="size-4" aria-hidden="true" />
+              <span>{pt ? 'Opções de publicação' : 'Publish Options'}</span>
+            </button>
+            <button type="button" onClick={handlePublish} aria-describedby="write-publish-hint"
+              disabled={isSubmitting || currentUser?.isDemo || !title.trim() || !body.trim() || Boolean(blockedByCommunity)} className="write-primary-button">
+              {isSubmitting ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Send className="size-4" aria-hidden="true" />}
+              {successMessage ? (pt ? 'Publicado' : 'Published') : isSubmitting ? (pt ? 'Publicando…' : 'Broadcasting…') : pt ? 'Publicar' : 'Publish'}
+            </button>
           </div>
         </div>
-
-        {/* Mobile pane toggle */}
-        <div className="lg:hidden flex bg-gray-200/70 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => setMobilePane('edit')}
-            className={`px-4 py-1.5 rounded-lg transition cursor-pointer ${
-              mobilePane === 'edit'
-                ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-2xs'
-                : 'text-gray-600 dark:text-slate-400'
-            }`}
-          >
-            Editor
+        <div className="write-masthead-secondary">
+          <button type="button" className="write-destination" onClick={() => openOptions('write-community')} aria-controls="write-options"
+            title="Change where this post is published">
+            <Layers className="size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate">{communityLabel}</span>
+            <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            onClick={() => setMobilePane('preview')}
-            className={`px-4 py-1.5 rounded-lg transition cursor-pointer ${
-              mobilePane === 'preview'
-                ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-2xs'
-                : 'text-gray-600 dark:text-slate-400'
-            }`}
-          >
-            Live Preview
-          </button>
+          <span className="write-summary"><Coins className="size-3.5" aria-hidden="true" />{PAYOUT_LABELS[payoutOption]}</span>
+          {languageLabel && <span className="write-summary write-language-summary"><Globe className="size-3.5" aria-hidden="true" />{languageLabel.name}</span>}
+          {encryptBody && <span className="write-summary write-encrypted"><LockKeyhole className="size-3.5" aria-hidden="true" />Encrypted body</span>}
+          <span id="write-publish-hint" className={`write-publish-hint ${blockedByCommunity ? 'write-publish-warning' : currentUser && !currentUser.isDemo && title.trim() && body.trim() ? 'sr-only' : ''}`}>{publishHint}</span>
         </div>
-
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setShowOptions((prev) => !prev)}
-            className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
-              showOptions
-                ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300'
-                : 'bg-white dark:bg-slate-800/80 border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span>Publish Options</span>
-            {showOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        <div className="write-pane-switch" role="group" aria-label="Editor view">
+          <button type="button" aria-pressed={mobilePane === 'edit'} aria-controls="write-editor"
+            onClick={() => switchPane('edit')}>
+            <PenLine className="size-4" aria-hidden="true" />{pt ? 'Escrever' : 'Editor'}
           </button>
-
-          <button
-            type="button"
-            onClick={handlePublish}
-            disabled={isSubmitting || !title.trim() || !body.trim() || Boolean(selectedCommunity && (!communityFeatures || communityLoading || communityError || !communityCategory))}
-            className="inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold transition shadow-sm hover:shadow-md cursor-pointer"
-          >
-            <Send className="w-3.5 h-3.5" />
-            {isSubmitting ? 'Broadcasting...' : 'Publish'}
+          <button type="button" aria-pressed={mobilePane === 'preview'} aria-controls="write-preview"
+            onClick={() => switchPane('preview')}>
+            <Eye className="size-4" aria-hidden="true" />{pt ? 'Prévia' : 'Live Preview'}
           </button>
         </div>
       </header>
-
-      {/* Publish summary: sempre visível, mostra exatamente onde o post vai */}
-      <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
-        <button
-          type="button"
-          onClick={() => setShowOptions(true)}
-          title="Change where this post is published"
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-semibold transition cursor-pointer ${
-            selectedCommunity
-              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-              : 'bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-300'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>{communityLabel}</span>
-        </button>
-        {!selectedCommunity && blogCategory && <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 font-semibold">
-          <Tag className="w-3.5 h-3.5" />
-          Category: {CATEGORY_DEFINITIONS.find(category => category.tag === blogCategory)?.label || blogCategory}
-        </span>}
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-gray-600 dark:text-slate-400 font-medium">
-          <Coins className="w-3.5 h-3.5 text-amber-500" />
-          {PAYOUT_LABELS[payoutOption]}
-        </span>
-        {languageLabel && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-gray-600 dark:text-slate-400 font-medium">
-            <Globe className="w-3.5 h-3.5 text-indigo-500" />
-            {languageLabel.flag} {languageLabel.name}
-          </span>
-        )}
-      </div>
-
       {/* Banners */}
       {(errorMessage || successMessage) && (
         <div
-          className={`mb-4 p-4 rounded-2xl text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 shadow-2xs animate-in fade-in ${
+          role={errorMessage ? "alert" : "status"}
+          className={`px-4 py-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 shadow-2xs animate-in fade-in ${
             errorMessage
               ? 'bg-rose-50 border border-rose-200 text-rose-700 dark:bg-rose-950/50 dark:border-rose-900 dark:text-rose-300'
               : 'bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-950/50 dark:border-emerald-900 dark:text-emerald-300'
@@ -791,7 +826,7 @@ export const WritePage: React.FC<WritePageProps> = ({
             ) : (
               <Check className="w-5 h-5 flex-shrink-0" />
             )}
-            <span>{errorMessage || successMessage}</span>
+            <span className="wrap-anywhere">{errorMessage || successMessage}</span>
           </div>
           <button
             type="button"
@@ -807,487 +842,520 @@ export const WritePage: React.FC<WritePageProps> = ({
         </div>
       )}
 
-      {/* Publish Options */}
-      {showOptions && (
-        <div className="mb-4 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm animate-in fade-in slide-in-from-top-2 duration-150 text-gray-900 dark:text-slate-100">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pb-4">
-            {selectedCommunity && communityFeatures && communityFeatures.settings.flairs.length > 0 && <div className="space-y-1.5">
-              <label htmlFor="write-post-flair" className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300">
-                <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>Post Flair</span>
-              </label>
-              <select id="write-post-flair" value={postFlair} onChange={event => setPostFlair(event.target.value)} className={selectClass} disabled={isSubmitting}>
-                <option value="">No flair</option>{communityFeatures.settings.flairs.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </select>
-            </div>}
-
-            {selectedCommunity && !!communityFeatures?.settings.subtags.length && <div className="sm:col-span-2 flex flex-wrap gap-1.5">{communityFeatures.settings.subtags.map(tag => <button type="button" key={tag} onClick={() => addTag(tag)} disabled={isSubmitting} className="rounded-full bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">+ #{tag}</button>)}</div>}
-
-          </div>
-
-        </div>
-      )}
-
-      {/* Editor + Preview */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-4 items-start">
-        {/* Editor */}
-        <section
-          className={`bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex-col gap-4 ${
-            mobilePane === 'preview' ? 'hidden lg:flex' : 'flex'
-          }`}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-1 flex items-center gap-1 text-xs font-bold text-gray-500 dark:text-slate-400">
-              <Sparkles className="h-3.5 w-3.5 text-blue-600" /> Templates:
+      <div ref={workspaceRef} className="write-workspace">
+        <section id="write-editor" aria-labelledby="write-editor-title" className="write-card write-editor" data-inactive={mobilePane !== 'edit'}>
+          <div className="write-card-heading">
+            <h2 id="write-editor-title"><PenLine className="size-4" aria-hidden="true" />{pt ? 'Escrever' : 'Editor'}</h2>
+            <span className="write-draft" role="status">
+              <span className={draftStored ? 'write-draft-dot' : 'write-draft-dot is-unsaved'} aria-hidden="true" />
+              {draftStored === true
+                ? (pt ? 'Rascunho salvo neste dispositivo' : 'Draft saved on this device')
+                : draftStored === false ? (pt ? 'Rascunho não salvo por completo' : 'Draft could not be fully saved')
+                  : (pt ? 'Salvando rascunho…' : 'Saving local draft…')}
             </span>
-            {TEMPLATES.map((template) => (
-              <button
-                key={template.id}
-                type="button"
-                title={template.hint}
-                onClick={() => applyTemplate(template)}
-                className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-700 transition hover:bg-blue-50 hover:text-blue-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-blue-950/60"
-              >
-                + {template.label}
-              </button>
-            ))}
           </div>
-
-          <label
-            htmlFor="write-title"
-            className="flex items-center gap-2 text-xs font-bold text-gray-700 dark:text-slate-300"
-          >
-            <span>Article title</span>
-            <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-rose-600 dark:bg-rose-950/40 dark:text-rose-300">
-              Required
-            </span>
-          </label>
-          <input
-            id="write-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="Article Title..."
-            maxLength={255}
-            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-xl font-bold tracking-tight text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-slate-700 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-blue-500 sm:text-2xl"
-          />
-
-          <div className="-mt-2 space-y-1.5">
+          <div className="write-document">
             <label
-              htmlFor="write-custom-permlink"
-              className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300"
+              htmlFor="write-title"
+              className="write-field-label"
             >
-              <LinkIcon className="w-3.5 h-3.5 text-indigo-500" />
-              <span>Custom Permlink <span className="font-medium text-slate-400">(optional)</span></span>
+              <span>{pt ? 'Título do artigo' : 'Article title'}</span>
+
             </label>
             <input
-              id="write-custom-permlink"
-              type="text"
-              value={customPermlink}
-              onChange={(event) => setCustomPermlink(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').slice(0, 256))}
-              placeholder="e.g. my-hive-article-title"
-              maxLength={256}
-              autoComplete="off"
-              spellCheck={false}
-              className={selectClass}
+              id="write-title"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder={pt ? 'Dê um título ao artigo' : 'Give your article a title'}
+              maxLength={255}
+              required
               disabled={isSubmitting}
+              className="write-title-input"
             />
-          </div>
 
-          <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60">
-            <ToolButton label="Bold (⌘B)" onClick={() => insertAtCursor('**', '**', 'bold')}>
-              <Bold className="w-4 h-4" />
-            </ToolButton>
-            <ToolButton label="Italic (⌘I)" onClick={() => insertAtCursor('*', '*', 'italic')}>
-              <Italic className="w-4 h-4" />
-            </ToolButton>
-            <div className="w-px h-5 bg-gray-200 dark:bg-slate-700 mx-1" />
-            <ToolButton label="Heading 1" onClick={() => insertAtCursor('# ', '', 'Heading')}>
-              <Heading1 className="w-4 h-4" />
-            </ToolButton>
-            <ToolButton label="Heading 2" onClick={() => insertAtCursor('## ', '', 'Subheading')}>
-              <Heading2 className="w-4 h-4" />
-            </ToolButton>
-            <div className="w-px h-5 bg-gray-200 dark:bg-slate-700 mx-1" />
-            <ToolButton label="Quote" onClick={() => insertAtCursor('> ', '', 'quote')}>
-              <Quote className="w-4 h-4" />
-            </ToolButton>
-            <ToolButton label="Code Block" onClick={() => insertAtCursor('```\n', '\n```', 'code')}>
-              <Code className="w-4 h-4" />
-            </ToolButton>
-            <ToolButton label="Insert Link (⌘K)" onClick={() => insertAtCursor('[', '](https://)', 'link text')}>
-              <LinkIcon className="w-4 h-4" />
-            </ToolButton>
-            <ToolButton label="Insert Image" onClick={() => insertAtCursor('![alt](', ')', 'https://')}>
-              <ImageIcon className="w-4 h-4" />
-            </ToolButton>
-            <ToolButton label="Bullet List" onClick={() => insertAtCursor('- ', '', 'item')}>
-              <List className="w-4 h-4" />
-            </ToolButton>
-          </div>
+            <div role="group" aria-label="Markdown formatting" className="write-toolbar">
+              <ToolButton label="Bold (⌘B)" onClick={() => insertAtCursor('**', '**', 'bold')}>
+                <Bold className="w-4 h-4" />
+              </ToolButton>
+              <ToolButton label="Italic (⌘I)" onClick={() => insertAtCursor('*', '*', 'italic')}>
+                <Italic className="w-4 h-4" />
+              </ToolButton>
+              <div aria-hidden="true" className="write-toolbar-divider" />
+              <ToolButton label="Heading 1" onClick={() => insertAtCursor('# ', '', 'Heading')}>
+                <Heading1 className="w-4 h-4" />
+              </ToolButton>
+              <ToolButton label="Heading 2" onClick={() => insertAtCursor('## ', '', 'Subheading')}>
+                <Heading2 className="w-4 h-4" />
+              </ToolButton>
+              <div aria-hidden="true" className="write-toolbar-divider" />
+              <ToolButton label="Quote" onClick={() => insertAtCursor('> ', '', 'quote')}>
+                <Quote className="w-4 h-4" />
+              </ToolButton>
+              <ToolButton label="Code Block" onClick={() => insertAtCursor('```\n', '\n```', 'code')}>
+                <Code className="w-4 h-4" />
+              </ToolButton>
+              <ToolButton label="Insert Link (⌘K)" onClick={() => insertAtCursor('[', '](https://)', 'link text')}>
+                <LinkIcon className="w-4 h-4" />
+              </ToolButton>
+              <ToolButton label="Insert Image" onClick={() => insertAtCursor('![alt](', ')', 'https://')}>
+                <ImageIcon className="w-4 h-4" />
+              </ToolButton>
+              <ToolButton label="Bullet List" onClick={() => insertAtCursor('- ', '', 'item')}>
+                <List className="w-4 h-4" />
+              </ToolButton>
+            </div>
 
-          {selectedText && (
-            <div
-              className="fixed z-[70] max-h-[calc(100vh-24px)] w-[min(360px,calc(100vw-24px))] overflow-y-auto rounded-xl border border-slate-200 bg-white/95 p-3 text-slate-900 shadow-xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100"
-              style={selectionMenuPosition ? { left: selectionMenuPosition.left, top: selectionMenuPosition.top } : { left: 12, top: 12 }}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="mr-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">Selected text</span>
-                <button type="button" onClick={() => { setSelectionAction(selectionAction === 'translate' ? null : 'translate'); setSelectionResult(''); setSelectionError(''); }} className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-blue-100 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
-                  <Languages className="h-3.5 w-3.5 text-emerald-600" /> Translate
-                </button>
-                <button type="button" onClick={() => { setSelectionAction(selectionAction === 'encode' ? null : 'encode'); setSelectionResult(''); setSelectionError(''); }} className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-blue-100 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
-                  <LockKeyhole className="h-3.5 w-3.5 text-amber-600" /> Encode
-                </button>
-                <span className="w-full truncate text-[10px] text-slate-500 dark:text-slate-400">{selectedText.text.trim().slice(0, 90)}{selectedText.text.trim().length > 90 ? '…' : ''}</span>
-              </div>
+            <textarea
+              id="post-editor-textarea"
+              ref={textareaRef}
+              value={body}
+              onChange={(event) => setBody(event.target.value)}
+              onMouseUp={captureEditorSelection}
+              onKeyUp={captureEditorSelection}
+              onSelect={captureEditorSelection}
+              onScroll={() => { if (selectedText && textareaRef.current) positionSelectionMenu(textareaRef.current, selectedText.end); }}
+              placeholder={pt ? 'Comece a escrever aqui. Você pode usar Markdown.' : 'Start writing here. Markdown is supported.'}
+              aria-label={pt ? 'Corpo do artigo' : 'Article body'}
+              required
+              disabled={isSubmitting}
+              className="write-body-input"
+            />
 
-              {selectionAction === 'translate' && (
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <label htmlFor="write-selection-language" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Translate to</label>
-                  <select id="write-selection-language" value={selectionTargetLanguage} onChange={event => setSelectionTargetLanguage(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
-                    {POPULAR_TRANSLATION_LANGUAGES.map(language => <option key={language.code} value={language.code}>{language.flag} {language.name}</option>)}
-                  </select>
-                  <button type="button" onClick={runSelectionTranslate} disabled={selectionBusy} className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
-                    {selectionBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{selectionBusy ? 'Translating…' : 'Translate selection'}
+            {selectedText && (
+              <div
+                role="group" aria-label="Selected text tools" className="write-selection-tools"
+                style={selectionMenuPosition ? { left: selectionMenuPosition.left, top: selectionMenuPosition.top } : { left: 12, top: 12 }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="mr-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">Selected text</span>
+                  <button type="button" onClick={() => { setSelectionAction(selectionAction === 'translate' ? null : 'translate'); setSelectionResult(''); setSelectionError(''); }} className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-blue-100 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
+                    <Languages className="h-3.5 w-3.5 text-emerald-600" /> Translate
                   </button>
-                  <span className="text-[10px] text-slate-500">Selected text is sent to the translation service.</span>
-                </div>
-              )}
-
-              {selectionAction === 'encode' && (
-                <div className="mt-3 flex flex-wrap items-end gap-2">
-                  <label className="min-w-[190px] flex-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300" htmlFor="write-encode-recipient">
-                    Recipient Hive account
-                    <input id="write-encode-recipient" value={selectionRecipient} onChange={event => setSelectionRecipient(event.target.value)} placeholder="e.g. alice" autoComplete="off" className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-normal text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" />
-                  </label>
-                  <button type="button" onClick={runSelectionEncode} disabled={selectionBusy || !selectedText.text.trim()} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60">
-                    {selectionBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{selectionBusy ? 'Encoding…' : 'Encode selection'}
+                  <button type="button" onClick={() => { setSelectionAction(selectionAction === 'encode' ? null : 'encode'); setSelectionResult(''); setSelectionError(''); }} className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-blue-100 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
+                    <LockKeyhole className="h-3.5 w-3.5 text-amber-600" /> Encode
                   </button>
-                  <p className="w-full text-[10px] text-slate-500 dark:text-slate-400">The recipient can decrypt the selected text with their private memo key.</p>
+                  <span className="w-full truncate text-[10px] text-slate-500 dark:text-slate-400">{selectedText.text.trim().slice(0, 90)}{selectedText.text.trim().length > 90 ? '…' : ''}</span>
                 </div>
-              )}
 
-              {selectionError && <p role="alert" className="mt-2 text-xs text-rose-600 dark:text-rose-400">{selectionError}</p>}
-              {selectionResult && (
-                <div className="mt-3 space-y-2">
-                  <textarea readOnly value={selectionResult} aria-label={selectionAction === 'encode' ? 'Encoded selection' : 'Translated selection'} className="min-h-20 w-full resize-y rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" />
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" onClick={replaceSelectedText} className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700">Replace selected text</button>
-                    <button type="button" onClick={copySelectionResult} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"><Copy className="h-3.5 w-3.5" /> Copy</button>
+                {selectionAction === 'translate' && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <label htmlFor="write-selection-language" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Translate to</label>
+                    <select id="write-selection-language" value={selectionTargetLanguage} onChange={event => setSelectionTargetLanguage(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                      {POPULAR_TRANSLATION_LANGUAGES.map(language => <option key={language.code} value={language.code}>{language.flag} {language.name}</option>)}
+                    </select>
+                    <button type="button" onClick={runSelectionTranslate} disabled={selectionBusy} className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
+                      {selectionBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{selectionBusy ? 'Translating…' : 'Translate selection'}
+                    </button>
+                    <span className="text-[10px] text-slate-500">Selected text is sent to the translation service.</span>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className={`rounded-xl border px-3 py-2.5 transition ${encryptBody ? 'border-amber-300 bg-amber-50/70 dark:border-amber-800 dark:bg-amber-950/20' : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/40'}`}>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <label htmlFor="write-encrypt-body" className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-gray-800 dark:text-slate-100">
-                <input
-                  id="write-encrypt-body"
-                  type="checkbox"
-                  checked={encryptBody}
-                  onChange={(event) => {
-                    setEncryptBody(event.target.checked);
-                    if (event.target.checked && !encryptRecipient && currentUser?.username) setEncryptRecipient(currentUser.username);
-                  }}
-                  disabled={isSubmitting}
-                  className="h-4 w-4 shrink-0 accent-amber-600"
-                />
-                <LockKeyhole className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                Encrypt article body
-              </label>
-              {encryptBody && (
-                <label htmlFor="write-encrypt-recipient" className="flex min-w-[190px] flex-1 items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  <span className="shrink-0">For</span>
-                  <input
-                    id="write-encrypt-recipient"
-                    value={encryptRecipient}
-                    onChange={(event) => setEncryptRecipient(event.target.value)}
-                    placeholder="Hive account"
-                    autoComplete="off"
-                    disabled={isSubmitting}
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-normal text-slate-800 focus:border-amber-400 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                  />
-                </label>
-              )}
-              {encryptBody && <span className="w-full pl-6 text-[10px] text-slate-500 dark:text-slate-400">Only this account can decrypt the body. Title and tags remain public.</span>}
-            </div>
-          </div>
-
-          <textarea
-            id="post-editor-textarea"
-            ref={textareaRef}
-            value={body}
-            onChange={(event) => setBody(event.target.value)}
-            onMouseUp={captureEditorSelection}
-            onKeyUp={captureEditorSelection}
-            onSelect={captureEditorSelection}
-            onScroll={() => { if (selectedText && textareaRef.current) positionSelectionMenu(textareaRef.current, selectedText.end); }}
-            placeholder="Write your article story in Markdown... Supports full formatting, code blocks, and embedded media."
-            className="w-full min-h-[460px] lg:min-h-[calc(100vh-26rem)] p-4 bg-slate-50/70 dark:bg-slate-950/40 rounded-xl text-sm sm:text-base leading-relaxed text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-600 border border-slate-200/70 dark:border-slate-800 resize-y focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500/40 transition font-sans"
-          />
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              {selectedCommunity ? (
-                <>
-                  <label htmlFor="write-community-category" className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300">
-                    <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>Community Category <span className="text-rose-500">*</span></span>
-                  </label>
-                  {communityLoading ? (
-                    <p className="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-slate-700">Loading categories…</p>
-                  ) : communityError ? (
-                    <p role="alert" className="text-xs text-rose-600">
-                      {communityError} <button type="button" onClick={retryCommunity} className="underline">Retry</button>
-                    </p>
-                  ) : communityFeatures && (
-                    <>
-                      <select
-                        id="write-community-category"
-                        required
-                        aria-required="true"
-                        value={communityCategory}
-                        onChange={event => setCommunityCategory(event.target.value)}
-                        className={selectClass}
-                        disabled={isSubmitting}
-                      >
-                        <option value="">Choose a category before publishing</option>
-                        {communityFeatures.settings.categories.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-                      </select>
-                      <p className="text-[11px] text-slate-500">Select where this post belongs in {communityFeatures.community.title || communityFeatures.community.name}.</p>
-                    </>
-                  )}
-                </>
-              ) : (
-                <>
-                  <label htmlFor="write-blog-category" className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300">
-                    <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>Post Category <span className="font-medium text-slate-400">(optional)</span></span>
-                  </label>
-                  <select
-                    id="write-blog-category"
-                    value={blogCategory}
-                    onChange={event => handleBlogCategoryChange(event.target.value)}
-                    className={selectClass}
-                    disabled={isSubmitting}
-                  >
-                    <option value="">Use the first tag as category</option>
-                    {CATEGORY_DEFINITIONS.map(category => <option key={category.tag} value={category.tag}>{category.icon} {category.label}</option>)}
-                  </select>
-                </>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="write-community"
-                className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300"
-              >
-                <Layers className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Hive Community</span>
-              </label>
-              <select
-                id="write-community"
-                value={selectedCommunity}
-                onChange={(event) => setSelectedCommunity(event.target.value)}
-                className={selectClass}
-                disabled={isSubmitting}
-              >
-                <option value="">Personal Blog (No Community)</option>
-                {selectedCommunity && !communityOptions.some(community => community.name === selectedCommunity) && (
-                  <option value={selectedCommunity}>{communityLabel}</option>
                 )}
-                {communityOptions.map((community) => (
-                  <option key={community.name} value={community.name}>
-                    {community.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
 
-          {/* Tags */}
-          <div className="pt-3 border-t border-gray-100 dark:border-slate-800 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <label
-                className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300"
-                htmlFor="write-tags"
-              >
-                <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>Tags (separated by spaces)</span>
-              </label>
-              <span
-                className={`text-[11px] font-semibold ${
-                  tagList.length > MAX_TAGS ? 'text-rose-600' : 'text-gray-400 dark:text-slate-500'
-                }`}
-              >
-                {tagList.length}/{MAX_TAGS}
-              </span>
-            </div>
-
-            <div className="relative">
-              <input
-                id="write-tags"
-                value={tagsInput}
-                onChange={(event) => {
-                  setTagsInput(event.target.value);
-                  setShowTagSuggestions(true);
-                }}
-                onFocus={() => setShowTagSuggestions(true)}
-                onBlur={() => setShowTagSuggestions(false)}
-                placeholder="e.g. hive photography art crypto"
-                autoComplete="off"
-                aria-autocomplete="list"
-                aria-controls="write-tag-suggestions"
-                aria-expanded={showTagSuggestions && tagSuggestions.length > 0}
-                className="w-full px-3.5 py-2 rounded-xl bg-gray-50 dark:bg-slate-800 text-xs font-semibold text-gray-800 dark:text-slate-200 border border-gray-200/80 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              {showTagSuggestions && tagSuggestions.length > 0 && (
-                <div
-                  id="write-tag-suggestions"
-                  role="listbox"
-                  aria-label="Matching Hive tags"
-                  className="absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-800"
-                >
-                  {tagSuggestions.map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      role="option"
-                      aria-selected="false"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => selectTagSuggestion(tag)}
-                      className="block w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-blue-300"
-                    >
-                      #{tag}
+                {selectionAction === 'encode' && (
+                  <div className="mt-3 flex flex-wrap items-end gap-2">
+                    <label className="min-w-[190px] flex-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300" htmlFor="write-encode-recipient">
+                      Recipient Hive account
+                      <input id="write-encode-recipient" value={selectionRecipient} onChange={event => setSelectionRecipient(event.target.value)} placeholder="e.g. alice" autoComplete="off" className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-normal text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" />
+                    </label>
+                    <button type="button" onClick={runSelectionEncode} disabled={selectionBusy || !selectedText.text.trim()} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60">
+                      {selectionBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{selectionBusy ? 'Encoding…' : 'Encode selection'}
                     </button>
-                  ))}
-                </div>
-              )}
-            </div>
+                    <p className="w-full text-[10px] text-slate-500 dark:text-slate-400">The recipient can decrypt the selected text with their private memo key.</p>
+                  </div>
+                )}
 
-            {tagList.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {tagList.map((tag, index) => (
-                  <span
-                    key={`${tag}-${index}`}
-                    className={`inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-lg text-[11px] font-semibold ${
-                      index === 0
-                        ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                        : 'bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300'
-                    }`}
-                    title={index === 0 ? 'Main tag (used as category when there is no community)' : undefined}
-                  >
-                    #{tag}
-                    <button
-                      type="button"
-                      onClick={() => removeTag(tag)}
-                      className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
-                      aria-label={`Remove tag ${tag}`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
+                {selectionError && <p role="alert" className="mt-2 text-xs text-rose-600 dark:text-rose-400">{selectionError}</p>}
+                {selectionResult && (
+                  <div className="mt-3 space-y-2">
+                    <textarea readOnly value={selectionResult} aria-label={selectionAction === 'encode' ? 'Encoded selection' : 'Translated selection'} className="min-h-20 w-full resize-y rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" />
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={replaceSelectedText} className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700">Replace selected text</button>
+                      <button type="button" onClick={copySelectionResult} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"><Copy className="h-3.5 w-3.5" /> Copy</button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="write-payout"
-                  className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300"
+            <details className="write-templates">
+              <summary className="write-disclosure"><Sparkles className="size-4" aria-hidden="true" />Templates<ChevronDown className="size-3.5" aria-hidden="true" /></summary>
+              <div className="flex flex-wrap gap-2 p-3">
+              {TEMPLATES.map((template) => (
+                <button
+                  key={template.id}
+                  type="button"
+                  title={template.hint}
+                  onClick={() => applyTemplate(template)}
+                  className="write-soft-button"
                 >
-                  <Coins className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Rewards Payout</span>
-                </label>
-                <select
-                  id="write-payout"
-                  value={payoutOption}
-                  onChange={(event) => setPayoutOption(event.target.value as PayoutOption)}
-                  className={selectClass}
-                  disabled={isSubmitting}
-                >
-                  <option value="50-50">50% HBD / 50% Hive Power</option>
-                  <option value="100-hp">100% Hive Power</option>
-                  <option value="decline">Decline Payout (0%)</option>
-                </select>
+                  + {template.label}
+                </button>
+              ))}
               </div>
+            </details>
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="write-language"
-                  className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300"
-                >
-                  <Globe className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>Language Tag</span>
-                </label>
-                <select
-                  id="write-language"
-                  value={language}
-                  onChange={(event) => setLanguage(event.target.value)}
-                  className={selectClass}
-                  disabled={isSubmitting}
-                >
-                  <option value="">No Language Tag</option>
-                  {languages.map((item) => (
-                    <option key={item.code} value={item.code}>
-                      {item.flag} {item.name}
-                    </option>
-                  ))}
-                </select>
+          </div>
+          <footer className="write-editor-footer">
+            <span className="write-wordcount"><Clock className="size-4" aria-hidden="true" />{wordCount} {wordCount === 1 ? 'word' : 'words'} · {readingMinutes} min read</span>
+            <button type="button" onClick={clearDraft} disabled={isSubmitting} className="write-clear">
+              <Trash2 className="size-4" aria-hidden="true" />{pt ? 'Limpar rascunho' : 'Clear Draft'}
+            </button>
+          </footer>
+        </section>
+        <aside className="write-side" data-preview={mobilePane === 'preview'} data-options={showOptions}>
+          <section id="write-options" aria-labelledby="write-options-title" className="write-card write-settings" hidden={!showOptions}>
+            <div className="write-card-heading">
+              <h2 id="write-options-title" tabIndex={-1}><SlidersHorizontal className="size-4" aria-hidden="true" />{pt ? 'Opções de publicação' : 'Publish options'}</h2>
+              <button type="button" onClick={closeOptions} className="write-icon-button write-close-options" aria-label="Close publish options">
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="write-settings-body">
+              <div className="write-options-block">
+                <h3>Destination</h3>
+                <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="write-community"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 dark:text-slate-300"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>Hive Community</span>
+                    </label>
+                    <select
+                      id="write-community"
+                      value={selectedCommunity}
+                      onChange={(event) => setSelectedCommunity(event.target.value)}
+                      className={selectClass}
+                      disabled={isSubmitting}
+                    >
+                      <option value="">Personal Blog (No Community)</option>
+                      {selectedCommunity && !communityOptions.some(community => community.name === selectedCommunity) && (
+                        <option value={selectedCommunity}>{communityLabel}</option>
+                      )}
+                      {communityOptions.map((community) => (
+                        <option key={community.name} value={community.name}>
+                          {community.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1.5">
+                    {selectedCommunity ? (
+                      <>
+                        <label htmlFor="write-community-category" className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 dark:text-slate-300">
+                          <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          <span>Community Category <span className="text-rose-500">*</span></span>
+                        </label>
+                        {communityLoading ? (
+                          <p className="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-slate-700">Loading categories…</p>
+                        ) : communityError ? (
+                          <p role="alert" className="text-xs text-rose-600">
+                            {communityError} <button type="button" onClick={retryCommunity} className="underline">Retry</button>
+                          </p>
+                        ) : communityFeatures && (
+                          <>
+                            <select
+                              id="write-community-category"
+                              required
+                              aria-required="true"
+                              value={communityCategory}
+                              onChange={event => setCommunityCategory(event.target.value)}
+                              className={selectClass}
+                              disabled={isSubmitting}
+                            >
+                              <option value="">Choose a category before publishing</option>
+                              {communityFeatures.settings.categories.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                            </select>
+                            <p className="text-[11px] text-slate-500">Select where this post belongs in {communityFeatures.community.title || communityFeatures.community.name}.</p>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <label htmlFor="write-blog-category" className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 dark:text-slate-300">
+                          <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          <span>Post Category <span className="font-medium text-slate-400">(optional)</span></span>
+                        </label>
+                        <select
+                          id="write-blog-category"
+                          value={blogCategory}
+                          onChange={event => handleBlogCategoryChange(event.target.value)}
+                          className={selectClass}
+                          disabled={isSubmitting}
+                        >
+                          <option value="">Use the first tag as category</option>
+                          {CATEGORY_DEFINITIONS.map(category => <option key={category.tag} value={category.tag}>{category.icon} {category.label}</option>)}
+                        </select>
+                      </>
+                    )}
+                  </div>
+
+                </div>
+
+                  {selectedCommunity && communityFeatures && communityFeatures.settings.flairs.length > 0 && <div className="space-y-1.5">
+                    <label htmlFor="write-post-flair" className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300">
+                      <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>Post Flair</span>
+                    </label>
+                    <select id="write-post-flair" value={postFlair} onChange={event => setPostFlair(event.target.value)} className={selectClass} disabled={isSubmitting}>
+                      <option value="">No flair</option>{communityFeatures.settings.flairs.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                    </select>
+                  </div>}
+
+                  {selectedCommunity && !!communityFeatures?.settings.subtags.length && <div className="flex flex-wrap gap-1.5">{communityFeatures.settings.subtags.map(tag => <button type="button" key={tag} onClick={() => addTag(tag)} disabled={isSubmitting} className="rounded-full bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">+ #{tag}</button>)}</div>}
+
+              </div>
+              <div className="write-options-block">
+                <h3>Metadata and rewards</h3>
+                {/* Tags */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label
+                      className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300"
+                      htmlFor="write-tags"
+                    >
+                      <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>Tags (separated by spaces)</span>
+                    </label>
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        tagList.length > MAX_TAGS ? 'text-rose-600' : 'text-gray-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {tagList.length}/{MAX_TAGS}
+                    </span>
+                  </div>
+
+                  <div className="relative">
+                    <input
+                      id="write-tags"
+                      value={tagsInput}
+                      onChange={(event) => {
+                        setTagsInput(event.target.value);
+                        setShowTagSuggestions(true);
+                        setActiveTagSuggestion(-1);
+                      }}
+                      onFocus={() => setShowTagSuggestions(true)}
+                      onBlur={() => { setShowTagSuggestions(false); setActiveTagSuggestion(-1); }}
+                      onKeyDown={event => {
+                        if (event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || !tagSuggestions.length) return;
+                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                          event.preventDefault();
+                          setShowTagSuggestions(true);
+                          setActiveTagSuggestion(index => {
+                            const direction = event.key === 'ArrowDown' ? 1 : -1;
+                            const start = index < 0 && direction < 0 ? 0 : index;
+                            return (start + direction + tagSuggestions.length) % tagSuggestions.length;
+                          });
+                        } else if (event.key === 'Enter' && showTagSuggestions && activeTagSuggestion >= 0) {
+                          event.preventDefault();
+                          selectTagSuggestion(tagSuggestions[activeTagSuggestion]);
+                          setActiveTagSuggestion(-1);
+                        } else if (event.key === 'Escape' && showTagSuggestions) {
+                          event.preventDefault();
+                          setActiveTagSuggestion(-1);
+                          setShowTagSuggestions(false);
+                        }
+                      }}
+                      placeholder="e.g. hive photography art crypto"
+                      autoComplete="off"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-activedescendant={showTagSuggestions && activeTagSuggestion >= 0 ? `write-tag-option-${activeTagSuggestion}` : undefined}
+                      disabled={isSubmitting}
+                      aria-controls="write-tag-suggestions"
+                      aria-expanded={showTagSuggestions && tagSuggestions.length > 0}
+                      className={selectClass}
+                    />
+                    {showTagSuggestions && tagSuggestions.length > 0 && (
+                      <div
+                        id="write-tag-suggestions"
+                        role="listbox"
+                        aria-label="Matching Hive tags"
+                        className="absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        {tagSuggestions.map((tag, index) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            role="option"
+                            id={`write-tag-option-${index}`}
+                            tabIndex={-1}
+                            aria-selected={index === activeTagSuggestion}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => { selectTagSuggestion(tag); setActiveTagSuggestion(-1); }}
+                            className="block w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700 aria-selected:bg-blue-50 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-blue-300 dark:aria-selected:bg-slate-700"
+                          >
+                            #{tag}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {tagList.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {tagList.map((tag, index) => (
+                        <span
+                          key={`${tag}-${index}`}
+                          className={`inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-lg text-[11px] font-semibold ${
+                            index === 0
+                              ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                              : 'bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300'
+                          }`}
+                          title={index === 0 ? 'Main tag (used as category when there is no community)' : undefined}
+                        >
+                          #{tag}
+                          <button
+                            type="button"
+                            onClick={() => removeTag(tag)}
+                            className="grid size-7 place-items-center rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                            aria-label={`Remove tag ${tag}`}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="grid min-w-0 grid-cols-1 gap-4 pt-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="write-payout"
+                        className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300"
+                      >
+                        <Coins className="w-3.5 h-3.5 text-amber-500" />
+                        <span>Rewards Payout</span>
+                      </label>
+                      <select
+                        id="write-payout"
+                        value={payoutOption}
+                        onChange={(event) => setPayoutOption(event.target.value as PayoutOption)}
+                        className={selectClass}
+                        disabled={isSubmitting}
+                      >
+                        <option value="50-50">50% HBD / 50% Hive Power</option>
+                        <option value="100-hp">100% Hive Power</option>
+                        <option value="decline">Decline Payout (0%)</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="write-language"
+                        className="flex items-center gap-1.5 text-xs font-bold text-gray-700 dark:text-slate-300"
+                      >
+                        <Globe className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>Language Tag</span>
+                      </label>
+                      <select
+                        id="write-language"
+                        value={language}
+                        onChange={(event) => setLanguage(event.target.value)}
+                        className={selectClass}
+                        disabled={isSubmitting}
+                      >
+                        <option value="">No Language Tag</option>
+                        {languages.map((item) => (
+                          <option key={item.code} value={item.code}>
+                            {item.flag} {item.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+              <div className="write-options-block">
+                <h3>Advanced</h3>
+                <div className="space-y-2">
+                  <label
+                    htmlFor="write-custom-permlink"
+                    className="write-field-label"
+                  >
+                    <LinkIcon className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>Custom Permlink <span className="font-medium text-slate-400">(optional)</span></span>
+                  </label>
+                  <input
+                    id="write-custom-permlink"
+                    type="text"
+                    value={customPermlink}
+                    onChange={(event) => setCustomPermlink(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').slice(0, 256))}
+                    placeholder="e.g. my-hive-article-title"
+                    maxLength={256}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={selectClass}
+                    disabled={isSubmitting}
+                  />
+                </div>
+
+                <div className={`rounded-xl border p-3 transition ${encryptBody ? 'border-amber-300 bg-amber-50/70 dark:border-amber-800 dark:bg-amber-950/20' : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/40'}`}>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <label htmlFor="write-encrypt-body" className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-gray-800 dark:text-slate-100">
+                      <input
+                        id="write-encrypt-body"
+                        type="checkbox"
+                        checked={encryptBody}
+                        onChange={(event) => {
+                          setEncryptBody(event.target.checked);
+                          if (event.target.checked && !encryptRecipient && currentUser?.username) setEncryptRecipient(currentUser.username);
+                        }}
+                        disabled={isSubmitting}
+                        className="h-4 w-4 shrink-0 accent-amber-600"
+                      />
+                      <LockKeyhole className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                      Encrypt article body
+                    </label>
+                    {encryptBody && (
+                      <label htmlFor="write-encrypt-recipient" className="flex w-full min-w-0 items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        <span className="shrink-0">For</span>
+                        <input
+                          id="write-encrypt-recipient"
+                          value={encryptRecipient}
+                          onChange={(event) => setEncryptRecipient(event.target.value)}
+                          placeholder="Hive account"
+                          autoComplete="off"
+                          disabled={isSubmitting}
+                          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-normal text-slate-800 focus:border-amber-400 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                      </label>
+                    )}
+                    {encryptBody && <span className="w-full text-[11px] text-slate-500 dark:text-slate-400">The body is encrypted for the recipient when you publish. The title and tags stay public, and the local draft is not encrypted.</span>}
+                  </div>
+                </div>
+
               </div>
             </div>
-          </div>
-
-          <div className="flex items-center justify-between text-xs text-gray-400 dark:text-slate-500 pt-3 border-t border-gray-100 dark:border-slate-800">
-            <span className="flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5" />
-              {wordCount} words · est. {readingMinutes} min read
-            </span>
-
-            <button
-              type="button"
-              onClick={clearDraft}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 transition cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Clear Draft
-            </button>
-          </div>
-        </section>
-
-        {/* Preview: fica fixa na tela enquanto você escreve */}
-        <section
-          className={`bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-sm flex-col lg:sticky lg:top-36 lg:max-h-[calc(100vh-10rem)] overflow-hidden ${
-            mobilePane === 'edit' ? 'hidden lg:flex' : 'flex'
-          }`}
-        >
-          <div className="flex items-center justify-between px-5 sm:px-6 py-3 border-b border-gray-100 dark:border-slate-800 text-xs font-bold text-gray-500 dark:text-slate-400 flex-shrink-0">
-            <span className="flex items-center gap-1.5">
-              <Eye className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              Preview
-            </span>
-            <span className="text-[10px] bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 px-2 py-0.5 rounded-full font-bold">
-              Live
-            </span>
-          </div>
-
-          <div className="overflow-y-auto px-5 sm:px-6 py-5 flex-1 min-h-0">
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900 dark:text-white mb-6 break-words leading-tight">
-              {title || 'Untitled Story...'}
-            </h1>
-
-            <div
-              className="article-body text-sm sm:text-base leading-relaxed text-gray-800 dark:text-slate-200 space-y-4 break-words [&_a]:text-blue-600 [&_img]:rounded-2xl [&_img]:max-w-full [&_pre]:overflow-x-auto [&_pre]:bg-gray-100 [&_pre]:dark:bg-slate-800/80 [&_pre]:p-4 [&_pre]:rounded-2xl [&_blockquote]:border-l-4 [&_blockquote]:border-blue-500 [&_blockquote]:pl-4 [&_blockquote]:py-1"
-              dangerouslySetInnerHTML={{ __html: previewHtml }}
-            />
-          </div>
-        </section>
+          </section>
+          <section id="write-preview" aria-labelledby="write-preview-title" className="write-card write-preview" data-inactive={mobilePane !== 'preview'}>
+            <div className="write-card-heading">
+              <h2 id="write-preview-title"><Eye className="size-4" aria-hidden="true" />{pt ? 'Prévia' : 'Preview'}</h2>
+              <span className="write-preview-live"><span aria-hidden="true" />Live preview</span>
+            </div>
+            <div className="write-preview-paper">
+              {title.trim() || previewHtml ? (
+                <article className="write-preview-article">
+                  <div className="write-preview-meta">
+                    {currentUser?.username ? `@${currentUser.username}` : 'Article draft'}{wordCount > 0 && ` · ${readingMinutes} min read`}
+                  </div>
+                  <h3 className="write-preview-title">{title || 'Untitled article'}</h3>
+                  <div className="article-body write-preview-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+                </article>
+              ) : (
+                <div className="write-preview-empty">
+                  <span className="write-preview-icon"><PanelTop className="size-6" aria-hidden="true" /></span>
+                  <strong>Your article will appear here</strong>
+                  <p>Add a title or start writing to see how the post will look.</p>
+                </div>
+              )}
+            </div>
+          </section>
+        </aside>
       </div>
-    </div>
+    </section>
   );
 };
 
@@ -1306,9 +1374,9 @@ function ToolButton({
       title={label}
       aria-label={label}
       onClick={onClick}
-      className="p-2 rounded-xl text-gray-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
+      className="write-tool-button"
     >
-      {children}
+      <span aria-hidden="true">{children}</span>
     </button>
   );
 }
