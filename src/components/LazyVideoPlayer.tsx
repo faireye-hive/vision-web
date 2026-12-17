@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Play, Loader2, ExternalLink, AlertCircle, RefreshCw } from 'lucide-react';
-import { parseVideoUrl, VideoInfo, VideoPlatform } from '../utils/videoEmbeds';
+import { getSafeImageUrl } from '../utils/imagePolicy';
+import { get3SpeakData, parseVideoUrl, ThreeSpeakEmbedData, VideoInfo, VideoPlatform } from '../utils/videoEmbeds';
 import { ThreeSpeakPlayer } from './ThreeSpeakPlayer';
 
 interface LazyVideoPlayerProps {
@@ -14,54 +15,29 @@ export const LazyVideoPlayer: React.FC<LazyVideoPlayerProps> = ({
   info: initialInfo,
   className = ''
 }) => {
+  // Build the embed destination from a supported URL, never from metadata.
+  const parsed = parseVideoUrl(initialInfo?.originalUrl || url || '');
+  if (!parsed) return null;
+  if (initialInfo?.thumbnailUrl) parsed.thumbnailUrl = initialInfo.thumbnailUrl;
+  return <VideoContent key={parsed.originalUrl} videoInfo={parsed} className={className} />;
+};
+
+function VideoContent({ videoInfo, className }: { videoInfo: VideoInfo; className: string }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [loading3SpeakData, setLoading3SpeakData] = useState(false);
   const [threeSpeakError, setThreeSpeakError] = useState<string | null>(null);
-  const [threeSpeakMetadata, setThreeSpeakMetadata] = useState<{
-    title?: string;
-    thumbnail?: string;
-    duration?: number;
-    videoUrl?: string;
-    videoUrlFallback1?: string;
-    videoUrlFallback2?: string;
-    videoUrlFallback3?: string;
-  } | null>(null);
+  const [threeSpeakMetadata, setThreeSpeakMetadata] = useState<ThreeSpeakEmbedData | null>(null);
 
-  const videoInfo: VideoInfo | null = initialInfo || (url ? parseVideoUrl(url) : null);
-
-  // Optional background pre-fetch for thumbnail and title when idle
+  // Depend on stable primitive values: a reparsed videoInfo object must not
+  // generate another prefetch whenever a metadata update triggers a render.
   useEffect(() => {
-    if (!videoInfo || videoInfo.platform !== '3speak' || isPlaying) return;
-
+    if (videoInfo.platform !== '3speak' || isPlaying) return;
     let active = true;
-    const fetch3SpeakData = async () => {
-      try {
-        const res = await fetch(`https://play.3speak.tv/api/embed?v=${encodeURIComponent(videoInfo.id)}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (active && data && data.success) {
-          setThreeSpeakMetadata({
-            title: data.title,
-            thumbnail: data.thumbnail,
-            duration: data.duration,
-            videoUrl: data.videoUrl,
-            videoUrlFallback1: data.videoUrlFallback1,
-            videoUrlFallback2: data.videoUrlFallback2,
-            videoUrlFallback3: data.videoUrlFallback3,
-          });
-        }
-      } catch {
-        // Handled on click
-      }
-    };
-
-    fetch3SpeakData();
-    return () => {
-      active = false;
-    };
-  }, [videoInfo, isPlaying]);
-
-  if (!videoInfo) return null;
+    get3SpeakData(videoInfo.id).then(data => {
+      if (active && data) setThreeSpeakMetadata(data);
+    });
+    return () => { active = false; };
+  }, [videoInfo.id, videoInfo.platform, isPlaying]);
 
   const platformNames: Record<VideoPlatform, string> = {
     youtube: 'YouTube',
@@ -83,19 +59,9 @@ export const LazyVideoPlayer: React.FC<LazyVideoPlayerProps> = ({
     if (videoInfo.platform === '3speak' && !threeSpeakMetadata?.videoUrl) {
       setLoading3SpeakData(true);
       try {
-        const res = await fetch(`https://play.3speak.tv/api/embed?v=${encodeURIComponent(videoInfo.id)}`);
-        if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-        const data = await res.json();
-        if (data && data.success && data.videoUrl) {
-          setThreeSpeakMetadata({
-            title: data.title,
-            thumbnail: data.thumbnail,
-            duration: data.duration,
-            videoUrl: data.videoUrl,
-            videoUrlFallback1: data.videoUrlFallback1,
-            videoUrlFallback2: data.videoUrlFallback2,
-            videoUrlFallback3: data.videoUrlFallback3,
-          });
+        const data = await get3SpeakData(videoInfo.id);
+        if (data?.videoUrl) {
+          setThreeSpeakMetadata(data);
         } else {
           throw new Error('No valid video URL returned from 3Speak API');
         }
@@ -119,8 +85,7 @@ export const LazyVideoPlayer: React.FC<LazyVideoPlayerProps> = ({
       ] as string[])
     : [];
 
-  const activeThumbnail =
-    threeSpeakMetadata?.thumbnail || videoInfo.thumbnailUrl;
+  const activeThumbnail = getSafeImageUrl(threeSpeakMetadata?.thumbnail || videoInfo.thumbnailUrl) ?? undefined;
 
   return (
     <div className={`my-4 mx-auto max-w-3xl ${className}`}>
@@ -174,9 +139,9 @@ export const LazyVideoPlayer: React.FC<LazyVideoPlayerProps> = ({
               src={videoInfo.embedUrl}
               title={`${platformNames[videoInfo.platform]} video player`}
               className="w-full h-full border-0 rounded-2xl"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
-              sandbox="allow-scripts allow-same-origin allow-popups allow-forms allow-presentation"
+              sandbox="allow-scripts allow-same-origin allow-presentation"
             />
           )
         ) : (
@@ -186,7 +151,7 @@ export const LazyVideoPlayer: React.FC<LazyVideoPlayerProps> = ({
             role="button"
             tabIndex={0}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
+              if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                 e.preventDefault();
                 handleStartPlay();
               }
@@ -249,4 +214,4 @@ export const LazyVideoPlayer: React.FC<LazyVideoPlayerProps> = ({
       </div>
     </div>
   );
-};
+}

@@ -43,9 +43,7 @@ import {
 } from '../services/shortsApi';
 import {
   getCachedShortsFeed,
-  setCachedShortsFeed,
-  getCachedShorts,
-  setCachedShorts
+  setCachedShortsFeed
 } from '../services/shortsCache';
 import { ShortsSource } from '../hooks/useShortsWordFilter';
 import { ShortsFilterDrawer } from './ShortsFilterDrawer';
@@ -177,10 +175,12 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   // with guessed row heights left a blank gap and stopped the next page.
   const SNAP_PAGE_SIZE = 12;
   const [visibleCount, setVisibleCount] = useState(SNAP_PAGE_SIZE);
-  const containerLoadFailedRef = useRef(false);
+  const [containerPage, setContainerPage] = useState<'ready' | 'manual' | 'retry' | 'end'>('ready');
+  const feedGeneration = useRef(0);
   const loadingMoreRef = useRef(false);
   const [sourceSnaps, setSourceSnaps] = useState<HivePost[] | null>(null);
   const sourceSnapsRef = useRef<HivePost[] | null>(null);
+  const sourceRequest = useRef<symbol | null>(null);
   const [sourceLoading, setSourceLoading] = useState(false);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [sourceHasMore, setSourceHasMore] = useState(false);
@@ -194,89 +194,61 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   }, [selectedTag, searchQuery, source]);
 
   const loadSourceFeed = useCallback(async (forceRefresh = false, append = false) => {
-    if (source === 'all' || source === 'hot') {
-      setSourceSnaps(null);
-      sourceSnapsRef.current = null;
-      setSourceError(null);
-      setSourceLoading(false);
+    // Both the sentinel and a button can fire before React commits loading.
+    if (sourceRequest.current !== null) return;
+    if (!append) {
+      sourceCursorRef.current = null;
+      followingLimitRef.current = 45;
       setSourceHasMore(false);
       setSourceNeedsManualPage(false);
-      sourceCursorRef.current = null;
+      if (!forceRefresh) {
+        sourceSnapsRef.current = null;
+        setSourceSnaps(null);
+      }
+    }
+    setSourceError(null);
+    if (source === 'all' || source === 'hot' || !currentUser?.username) {
+      setSourceLoading(false);
       return;
     }
 
+    const request = Symbol();
+    sourceRequest.current = request;
     setSourceLoading(true);
-    setSourceError(null);
-
     try {
-      if (!append) {
-        sourceCursorRef.current = null;
-        setSourceHasMore(false);
-        setSourceNeedsManualPage(false);
-        followingLimitRef.current = 45;
-      }
+      const page = source === 'following'
+        ? await loadFollowingSnaps(currentUser.username, forceRefresh, followingLimitRef.current)
+        : await loadRepliesToAccount(currentUser.username, 20, forceRefresh, sourceCursorRef.current);
 
-      if (source === 'following') {
-        const limit = append ? followingLimitRef.current : 45;
-        const page = await loadFollowingSnaps(
-            currentUser?.username || '',
-            forceRefresh,
-            limit
-          );
-        followingLimitRef.current = page.nextLimit;
-        setSourceHasMore(page.hasMore);
-        const existing = append ? (sourceSnapsRef.current || []) : [];
-        const merged = [...existing];
-        const seen = new Set(merged.map((post) => `${post.author}/${post.permlink}`));
-        page.posts.forEach((post) => {
-          const key = `${post.author}/${post.permlink}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            merged.push(post);
-          }
-        });
-        merged.sort((a, b) => postCreatedTimestamp(b.created) - postCreatedTimestamp(a.created));
-        sourceSnapsRef.current = merged;
-        setSourceSnaps(merged);
-        setSourceNeedsManualPage(page.hasMore && merged.length === existing.length);
-      } else if (currentUser?.username) {
-        const page = await loadRepliesToAccount(
-          currentUser.username,
-          20,
-          forceRefresh,
-          append ? sourceCursorRef.current : null
-        );
-        sourceCursorRef.current = page.nextCursor;
-        setSourceHasMore(page.hasMore);
-        const existing = append ? (sourceSnapsRef.current || []) : [];
-        const merged = [...existing];
-        const seen = new Set(merged.map((post) => `${post.author}/${post.permlink}`));
-        page.posts.forEach((post) => {
-          const key = `${post.author}/${post.permlink}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            merged.push(post);
-          }
-        });
-        merged.sort((a, b) => postCreatedTimestamp(b.created) - postCreatedTimestamp(a.created));
-        sourceSnapsRef.current = merged;
-        setSourceSnaps(merged);
-        setSourceNeedsManualPage(page.hasMore && merged.length === existing.length);
-      } else {
-        sourceSnapsRef.current = [];
-        setSourceSnaps([]);
-        setSourceHasMore(false);
-      }
-    } catch (err: any) {
+      // Ignore stale results, errors and finally blocks after tab/account changes.
+      if (sourceRequest.current !== request) return;
+      if ('nextLimit' in page) followingLimitRef.current = page.nextLimit;
+      else sourceCursorRef.current = page.nextCursor;
+
+      const existing = append ? sourceSnapsRef.current || [] : [];
+      const merged = mergeSnaps(existing, page.posts);
+      merged.sort((a, b) => postCreatedTimestamp(b.created) - postCreatedTimestamp(a.created));
+      sourceSnapsRef.current = merged;
+      setSourceSnaps(merged);
+      setSourceHasMore(page.hasMore);
+      setSourceNeedsManualPage(page.hasMore && merged.length === existing.length);
+    } catch (err) {
+      if (sourceRequest.current !== request) return;
       console.error('Failed to load source feed:', err);
+      // A still-visible sentinel would immediately retry the same failing page.
+      setSourceNeedsManualPage(append);
       setSourceError('Could not load this list from Hive. Check your connection.');
     } finally {
-      setSourceLoading(false);
+      if (sourceRequest.current === request) {
+        sourceRequest.current = null;
+        setSourceLoading(false);
+      }
     }
   }, [source, currentUser?.username]);
 
   useEffect(() => {
-    loadSourceFeed();
+    void loadSourceFeed();
+    return () => { sourceRequest.current = null; };
   }, [loadSourceFeed]);
 
   useEffect(() => {
@@ -374,61 +346,55 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   // Intersection observer target for infinite scroll to next container
   const bottomObserverRef = useRef<HTMLDivElement>(null);
 
-  // Initial Load: Fetch list of @peak.snaps containers (within 3-5 days) and load container #0
+  // Containers are identical for every tag; filter locally rather than
+  // replacing the whole stream (and its pagination cursor) on each click.
   const loadInitialFeed = useCallback(async (forceRefresh = false) => {
+    const generation = ++feedGeneration.current;
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
+    setError(null);
+    setContainerPage('ready');
     if (!forceRefresh) {
-      const cached = getCachedShortsFeed(selectedTag);
-      if (cached && cached.snaps && cached.snaps.length > 0) {
-        containerLoadFailedRef.current = false;
+      const cached = getCachedShortsFeed();
+      if (cached?.snaps?.length) {
         const cachedContainers = cached.containers || [];
         setContainers(cachedContainers);
         setSnaps(cached.snaps);
         setCurrentContainerIndex(loadedContainerIndex(cachedContainers, cached.snaps));
         setDiscussionMap(cached.discussionMap || {});
-        if (onDiscussionMapLoaded) {
-          setTimeout(() => onDiscussionMapLoaded(cached.discussionMap || {}), 0);
-        }
+        onDiscussionMapLoaded?.(cached.discussionMap || {});
         setLoading(false);
         return;
       }
     }
 
     setLoading(true);
-    setError(null);
-    containerLoadFailedRef.current = false;
     try {
       const containerList = await getPeakSnapsContainers(10, undefined, undefined, forceRefresh);
+      if (generation !== feedGeneration.current) return;
+      const first = containerList[0];
+      const result = first
+        ? await getContainerSnaps(first.permlink, forceRefresh, currentUser?.username || '', first.children)
+        : { snaps: [], discussionMap: {} };
+      if (generation !== feedGeneration.current) return;
       setContainers(containerList);
-
-      if (containerList.length > 0) {
-        const firstContainer = containerList[0];
-        setCurrentContainerIndex(0);
-
-        const result = await getContainerSnaps(
-          firstContainer.permlink,
-          forceRefresh,
-          currentUser?.username || '',
-          firstContainer.children
-        );
-        setSnaps(result.snaps);
-        setDiscussionMap(result.discussionMap);
-        if (onDiscussionMapLoaded) {
-          setTimeout(() => onDiscussionMapLoaded(result.discussionMap), 0);
-        }
-        setCachedShortsFeed(result.snaps, containerList, result.discussionMap, selectedTag);
-      } else {
-        setSnaps([]);
-      }
-    } catch (err: any) {
+      setCurrentContainerIndex(0);
+      setSnaps(result.snaps);
+      setDiscussionMap(result.discussionMap);
+      onDiscussionMapLoaded?.(result.discussionMap);
+      setCachedShortsFeed(result.snaps, containerList, result.discussionMap);
+    } catch (err) {
+      if (generation !== feedGeneration.current) return;
       console.error('Failed to load shorts feed:', err);
       setError('Unable to fetch snaps from @peak.snaps. Please check your connection and retry.');
     } finally {
-      setLoading(false);
+      if (generation === feedGeneration.current) setLoading(false);
     }
-  }, [currentUser?.username, selectedTag, onDiscussionMapLoaded]);
+  }, [currentUser?.username, onDiscussionMapLoaded]);
 
   useEffect(() => {
-    loadInitialFeed();
+    void loadInitialFeed();
+    return () => { feedGeneration.current++; };
   }, [loadInitialFeed]);
 
   useEffect(() => {
@@ -446,100 +412,61 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
     return () => window.removeEventListener('nebulosa:resnap' as any, handleResnapEvent);
   }, []);
 
-  // Advance to next container post when reaching end of current snaps (up to 5 days horizon)
+  // Commit the page and its cursor together, only after both reads succeed.
   const loadNextContainer = useCallback(async () => {
-    if (loadingMoreRef.current || loading || containers.length === 0) return;
-
+    if (loadingMoreRef.current || loading || !containers.length || containerPage === 'end') return;
+    const generation = feedGeneration.current;
     const nextIndex = currentContainerIndex + 1;
-    if (nextIndex >= containers.length) {
-      loadingMoreRef.current = true;
-      containerLoadFailedRef.current = false;
-      setLoadingMore(true);
-      try {
-        const lastContainer = containers[containers.length - 1];
-        const moreContainers = await getPeakSnapsContainers(
-          10,
-          lastContainer.author,
-          lastContainer.permlink
-        );
-        const newContainers = (moreContainers || []).filter(
-          (container) => !containers.some((existing) => existing.permlink === container.permlink)
-        );
-        if (newContainers.length === 0) {
-          containerLoadFailedRef.current = true;
-          return;
-        }
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      let updatedContainers = containers;
+      if (nextIndex >= containers.length) {
+        const last = containers[containers.length - 1];
+        const more = await getPeakSnapsContainers(10, last.author, last.permlink);
+        if (generation !== feedGeneration.current) return;
+        const seen = new Set(containers.map((container) => container.permlink));
+        updatedContainers = [...containers, ...more.filter(({ permlink }) => {
+          if (seen.has(permlink)) return false;
+          seen.add(permlink);
+          return true;
+        })];
+      }
 
-        const updatedContainers = [...containers, ...newContainers];
-        setContainers(updatedContainers);
-        const targetContainer = newContainers[0];
-        const result = await getContainerSnaps(
-          targetContainer.permlink,
-          false,
-          currentUser?.username || '',
-          targetContainer.children
-        );
-        const updatedSnaps = mergeSnaps(snaps, result.snaps);
-        setSnaps(updatedSnaps);
-        setDiscussionMap((prev) => {
-          const newMap = { ...prev, ...result.discussionMap };
-          setCachedShortsFeed(updatedSnaps, updatedContainers, newMap, selectedTag);
-          return newMap;
-        });
-        if (onDiscussionMapLoaded) {
-          setTimeout(() => onDiscussionMapLoaded(result.discussionMap), 0);
-        }
-        setCurrentContainerIndex(containers.length);
-      } catch (err) {
-        containerLoadFailedRef.current = true;
-        console.error('Error fetching more containers:', err);
-      } finally {
+      const target = updatedContainers[nextIndex];
+      if (!target || Date.now() - postCreatedTimestamp(target.created) > MAX_CONTAINER_AGE_MS) {
+        setContainerPage('end');
+        return;
+      }
+
+      const result = await getContainerSnaps(
+        target.permlink,
+        false,
+        currentUser?.username || '',
+        target.children
+      );
+      if (generation !== feedGeneration.current) return;
+      const updatedSnaps = mergeSnaps(snaps, result.snaps);
+      const newMap = { ...discussionMap, ...result.discussionMap };
+      setContainers(updatedContainers);
+      setCurrentContainerIndex(nextIndex);
+      // Keep optimistic posts created while this page was loading.
+      setSnaps((prev) => prev === snaps ? updatedSnaps : mergeSnaps(prev, result.snaps));
+      setDiscussionMap(newMap);
+      setCachedShortsFeed(updatedSnaps, updatedContainers, newMap);
+      onDiscussionMapLoaded?.(newMap);
+      setContainerPage(updatedSnaps.length === snaps.length ? 'manual' : 'ready');
+    } catch (err) {
+      if (generation !== feedGeneration.current) return;
+      setContainerPage('retry');
+      console.error('Failed to load next container snaps:', err);
+    } finally {
+      if (generation === feedGeneration.current) {
         loadingMoreRef.current = false;
         setLoadingMore(false);
       }
-      return;
     }
-
-    const targetContainer = containers[nextIndex];
-    if (targetContainer && targetContainer.created) {
-      const createdTime = new Date(
-        targetContainer.created.endsWith('Z') ? targetContainer.created : `${targetContainer.created}Z`
-      ).getTime();
-      if (!Number.isNaN(createdTime) && Date.now() - createdTime > MAX_CONTAINER_AGE_MS) {
-        containerLoadFailedRef.current = true;
-        return;
-      }
-    }
-
-    loadingMoreRef.current = true;
-    containerLoadFailedRef.current = false;
-    setLoadingMore(true);
-    try {
-      const result = await getContainerSnaps(
-        targetContainer.permlink,
-        false,
-        currentUser?.username || '',
-        targetContainer.children
-      );
-      const updatedSnaps = mergeSnaps(snaps, result.snaps);
-      setSnaps(updatedSnaps);
-      setDiscussionMap((prev) => {
-        const newMap = { ...prev, ...result.discussionMap };
-        setCachedShortsFeed(updatedSnaps, containers, newMap, selectedTag);
-        return newMap;
-      });
-      if (onDiscussionMapLoaded) {
-        setTimeout(() => onDiscussionMapLoaded(result.discussionMap), 0);
-      }
-      setCurrentContainerIndex(nextIndex);
-    } catch (err) {
-      containerLoadFailedRef.current = true;
-      console.error('Failed to load next container snaps:', err);
-    } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
-    }
-  }, [loading, containers, currentContainerIndex, currentUser?.username, snaps, selectedTag, onDiscussionMapLoaded]);
+  }, [loading, containers, currentContainerIndex, currentUser?.username, snaps, discussionMap, containerPage, onDiscussionMapLoaded]);
 
   // Extract hashtags from all snaps and report to parent (for LeftSidebar and Filter Drawer)
   const lastTagsRef = useRef<string>('');
@@ -728,34 +655,38 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   );
   const hasMoreToDisplay = visibleCount < visibleSnaps.length;
 
-  // Keep asking for the next page while the sentinel is on screen. Recreating
-  // the observer after each page fills a tall viewport instead of stopping
-  // after the first batch.
-  useEffect(() => {
-    const currentTarget = bottomObserverRef.current;
-    if (!currentTarget || visibleSnaps.length === 0) return;
+  const isContainerFeed = source === 'all' || source === 'hot';
+  // Filters may match nothing on every subsequent page. Don't scan days of
+  // older containers automatically while a user is typing a local search.
+  const manualSearch = Boolean(selectedTag || searchQuery.trim());
+  const canAutoAppend = !manualSearch && (isContainerFeed
+    ? containerPage === 'ready' && !error && containers.length > 0
+    : sourceHasMore && !sourceNeedsManualPage && !sourceError);
 
+  // Keep revealing cached cards on tall viewports, but never retry errors
+  // or issue a stale request from a queued callback after disconnection.
+  useEffect(() => {
+    const target = bottomObserverRef.current;
+    if (!target || isViewingDetail || !visibleSnaps.length || sourceLoading ||
+        (isContainerFeed && (loading || loadingMore)) || (!hasMoreToDisplay && !canAutoAppend)) return;
+
+    let active = true;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries[0]?.isIntersecting || loading || loadingMore || sourceLoading) return;
-        if (hasMoreToDisplay) {
-          setVisibleCount((prev) => prev + SNAP_PAGE_SIZE);
-          return;
-        }
-        if ((source === 'all' || source === 'hot') && !containerLoadFailedRef.current) {
-          loadNextContainer();
-          return;
-        }
-        if ((source === 'replies' || source === 'following') && sourceHasMore && !sourceNeedsManualPage) {
-          loadSourceFeed(false, true);
-        }
+        if (!active || !entries[0]?.isIntersecting) return;
+        active = false;
+        if (hasMoreToDisplay) setVisibleCount((prev) => prev + SNAP_PAGE_SIZE);
+        else if (isContainerFeed) void loadNextContainer();
+        else void loadSourceFeed(false, true);
       },
       { threshold: 0, rootMargin: '700px' }
     );
-
-    observer.observe(currentTarget);
-    return () => observer.disconnect();
-  }, [loadNextContainer, loadSourceFeed, loading, loadingMore, sourceLoading, visibleSnaps.length, hasMoreToDisplay, visibleCount, source, sourceHasMore, sourceNeedsManualPage]);
+    observer.observe(target);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [loadNextContainer, loadSourceFeed, isViewingDetail, loading, loadingMore, sourceLoading, visibleSnaps.length, hasMoreToDisplay, visibleCount, isContainerFeed, canAutoAppend]);
 
   // Publish snap to Hive
   const handlePostSnap = async (e?: React.FormEvent) => {
@@ -990,6 +921,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               disabled={sourceLoading}
               className="text-xs text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
               title={t('shorts.refresh')}
+              aria-label={t('shorts.refresh')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${sourceLoading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">{t('shorts.refresh')}</span>
@@ -1068,7 +1000,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
 
 
       {/* ================= ERROR STATE ================= */}
-      {error && (
+      {isContainerFeed && error && (
         <div className="bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-800 rounded-2xl p-4 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-3 shadow-sm">
           <RefreshCw className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0 mt-0.5" />
           <div className="flex-1">
@@ -1084,7 +1016,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       )}
 
       {/* ================= LOADING SKELETON ================= */}
-      {loading && snaps.length === 0 && (
+      {isContainerFeed && loading && snaps.length === 0 && (
         <div className="bg-white dark:bg-slate-900 rounded-[24px] border border-slate-200/70 dark:border-slate-800 shadow-sm overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
           {[1, 2, 3, 4, 5, 6].map((i) => (
             <div
@@ -1108,7 +1040,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       )}
 
       {/* ================= EMPTY STATE ================= */}
-      {!loading && !sourceLoading && visibleSnaps.length === 0 && (
+      {!(isContainerFeed ? loading || error : sourceLoading || sourceError) && visibleSnaps.length === 0 && (
         <div className="bg-white dark:bg-slate-900 rounded-[24px] p-10 border border-slate-200/70 dark:border-slate-800 text-center space-y-4 shadow-sm">
           <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto">
             <MessageCircle className="w-6 h-6" />
@@ -1170,9 +1102,9 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       {/* ================= BOTTOM INFINITE SCROLL OBSERVER & LOADER ================= */}
       <div
         ref={bottomObserverRef}
-        className={source === 'all' || source === 'hot' || sourceNeedsManualPage ? 'py-4 text-center' : 'h-1'}
+        className="py-4 text-center"
       >
-        {(source === 'following' || source === 'replies') && sourceNeedsManualPage && (
+        {!isContainerFeed && sourceHasMore && !hasMoreToDisplay && (sourceNeedsManualPage || manualSearch || !visibleSnaps.length) && (
           <button
             type="button"
             onClick={() => loadSourceFeed(false, true)}
@@ -1181,6 +1113,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
           >
             {sourceLoading
               ? t('shorts.loadingMore')
+              : sourceError ? t('shorts.retry')
               : source === 'following' ? t('shorts.loadMoreFollowed') : t('shorts.checkOlderReplies')}
           </button>
         )}
@@ -1192,17 +1125,17 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
           </div>
         )}
 
-        {(source === 'all' || source === 'hot') && !loading && !loadingMore && snaps.length > 0 && currentContainerIndex + 1 < containers.length && !hasMoreToDisplay && (
+        {isContainerFeed && !loading && !loadingMore && !error && containers.length > 0 && containerPage !== 'end' && !hasMoreToDisplay && (
           <button
             type="button"
             onClick={loadNextContainer}
             className="text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline px-4 py-2 cursor-pointer"
           >
-            {source === 'hot' ? t('shorts.loadMoreHot') : t('shorts.loadOlder')}
+            {containerPage === 'retry' ? t('shorts.retry') : source === 'hot' ? t('shorts.loadMoreHot') : t('shorts.loadOlder')}
           </button>
         )}
 
-        {(source === 'all' || source === 'hot') && !loading && !loadingMore && snaps.length > 0 && currentContainerIndex + 1 >= containers.length && !hasMoreToDisplay && (
+        {isContainerFeed && !loading && !loadingMore && containerPage === 'end' && !hasMoreToDisplay && (
           <div className="flex items-center justify-center gap-1.5 text-xs text-gray-400 py-4">
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
             <span>{t('shorts.upToDate')}</span>

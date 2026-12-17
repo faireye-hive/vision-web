@@ -4,14 +4,9 @@ import { COMMUNITY_NAME } from '../utils/communityRoutes';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ProfileConnections } from '../features/profile/components/ProfileConnections';
 import { isProfileRelation } from '../services/profileRelations';
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import {
-  ArrowLeft,
-  Search,
-  MessageSquare,
-  Settings,
-  Loader2
-} from 'lucide-react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { newProfilePosts, readProfileFields } from '../features/profile/profileData';
+import { getSafeImageUrl } from '../utils/sanitize';
 import { getSmartTextColors } from '../features/profile/profileColorUtils';
 import { getThemeById } from '../features/profile/themes';
 import { getInitialTheme } from '../utils/theme';
@@ -24,38 +19,25 @@ import {
   getAccountMentions,
   getAccountHistory,
   getProfile,
-  getDynamicGlobalProperties,
-  getHiveAvatarUrl,
-  getPostThumbnail,
-  getPostSnippet,
   calculateReputation,
   calculateVotingPower
 } from '../services/hiveApi';
-import { extractPostTags, isNoiseTag, postCommunity } from '../utils/postTags';
-import { findCategoryByTag } from '../data/categorySubtopics';
 import { useAuth } from '../context/AuthContext';
 import { KeychainService } from '../services/keychain';
 import {
   ProfileCustomStyle,
   DEFAULT_PROFILE_STYLE,
   FONT_STACKS,
-  BORDER_RADIUS_CLASSES,
-  ProfileSectionId,
   ProfileReaderAppearance
 } from '../features/profile/profileStyleTypes';
 import {
   loadProfileStyle,
   saveProfileStyleToBlockchain,
-  saveProfileStyleLocal,
-  resetProfileStyleLocal
+  saveProfileStyleLocal
 } from '../services/profileStyleService';
 import { getProfileCache, setProfileCache } from '../services/profileCache';
 import { ProfilePageSkeleton } from '../features/profile/components/ProfileSkeleton';
-import { ProfileHeaderSection } from '../features/profile/components/ProfileHeaderSection';
-import { ProfileBioSection } from '../features/profile/components/ProfileBioSection';
-import { ProfileStatsSection } from '../features/profile/components/ProfileStatsSection';
-import { ProfileBadgesSection } from '../features/profile/components/ProfileBadgesSection';
-import { ProfileFeedSection, ProfileTab } from '../features/profile/components/ProfileFeedSection';
+import type { ProfileTab } from '../features/profile/components/ProfileFeedSection';
 import { ProfileCustomizerDrawer, ProfileMetadataForm } from '../features/profile/components/ProfileCustomizerDrawer';
 
 interface ProfilePageProps {
@@ -68,7 +50,8 @@ interface ProfilePageProps {
 
 export const ProfilePage: React.FC<ProfilePageProps> = (props) => {
   const username = props.username.replace(/^@/, '').trim().toLowerCase();
-  if (!COMMUNITY_NAME.test(username)) return <ProfilePageContent {...props} />;
+  // A different account must never inherit in-flight requests, unsaved edits or replies.
+  if (!COMMUNITY_NAME.test(username)) return <ProfilePageContent key={username} {...props} />;
 
   return (
     <PostNsfwGate key={username} post={{ author: username, category: username }} onBack={props.onClose}>
@@ -87,13 +70,19 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
   const { 
     currentUser: authUser, 
     isFollowing, 
-    refreshFollowing, 
+    setFollowingUsersList,
     isMuted, 
     toggleMuteUser, 
     mutedUsersList 
   } = useAuth();
-  const [currentUser, setCurrentUser] = useState(username.replace(/^@/, '').trim().toLowerCase());
-  const [lookup, setLookup] = useState('');
+  const currentUser = username.replace(/^@/, '').trim().toLowerCase();
+  const [retryProfile, setRetryProfile] = useState(0);
+  const [pendingRelation, setPendingRelation] = useState<'follow' | 'mute' | null>(null);
+  const [relationError, setRelationError] = useState('');
+  const [tabError, setTabError] = useState<ProfileTab | null>(null);
+  const [retryTab, setRetryTab] = useState(0);
+  const [pageError, setPageError] = useState<ProfileTab | null>(null);
+  const paginationPending = useRef(false);
   const [account, setAccount] = useState<HiveAccount | null>(null);
   const [profile, setProfile] = useState<any>(null);
   const [blogPosts, setBlogPosts] = useState<HivePost[]>([]);
@@ -103,8 +92,6 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
   const [mentions, setMentions] = useState<HiveNotification[]>([]);
   const [history, setHistory] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<ProfileTab>('blog');
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadingComments, setLoadingComments] = useState(false);
@@ -159,15 +146,10 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
     };
   }, [style, appTheme]);
 
-  useEffect(() => {
-    setCurrentUser(username.replace(/^@/, '').trim().toLowerCase());
-    setSelectedTag(null);
-    setSelectedTopic(null);
-    setActiveTab('blog');
-  }, [username]);
-
   const handleTabChange = useCallback((tab: ProfileTab) => {
+    if (tab === activeTab) return;
     setActiveTab(tab);
+    setTabError(null);
     // If switching to a tab that is empty, trigger loading immediately if not already loading
     if (tab === 'comments' && comments.length === 0 && !loadingComments) {
       setLoadingComments(true);
@@ -176,7 +158,7 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
     } else if (tab === 'mentions' && mentions.length === 0 && !loadingMentions) {
       setLoadingMentions(true);
     }
-  }, [comments.length, replies.length, mentions.length, loadingComments, loadingReplies, loadingMentions]);
+  }, [activeTab, comments.length, replies.length, mentions.length, loadingComments, loadingReplies, loadingMentions]);
 
   // Load custom profile style for the active user
   useEffect(() => {
@@ -228,8 +210,7 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
       getProfile(currentUser),
       getAccountPosts('blog', currentUser, 20),
       getAccountPosts('posts', currentUser, 20),
-      getAccountHistory(currentUser, 25),
-      getDynamicGlobalProperties()
+      getAccountHistory(currentUser, 25).catch(() => [])
     ])
       .then(([acc, prof, userBlog, userPosts, userHistory]) => {
         if (!mounted) return;
@@ -242,25 +223,12 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
           setAccount(acc);
           setProfile(prof);
           
-          // Deduplicate blog posts
-          const seenBlog = new Set<string>();
-          const uniqueBlog = (userBlog || []).filter(p => {
-            const key = `${p.author}/${p.permlink}`;
-            if (seenBlog.has(key)) return false;
-            seenBlog.add(key);
-            return true;
-          });
+          const uniqueBlog = newProfilePosts(userBlog);
+          const uniquePosts = newProfilePosts(userPosts);
           setBlogPosts(uniqueBlog);
-
-          // Deduplicate authored posts
-          const seenPosts = new Set<string>();
-          const uniquePosts = (userPosts || []).filter(p => {
-            const key = `${p.author}/${p.permlink}`;
-            if (seenPosts.has(key)) return false;
-            seenPosts.add(key);
-            return true;
-          });
           setPosts(uniquePosts);
+          setHasMoreBlog(userBlog.length === 20);
+          setHasMorePosts(userPosts.length === 20);
 
           setHistory((userHistory || []).slice().reverse());
 
@@ -285,139 +253,38 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
     return () => {
       mounted = false;
     };
-  }, [currentUser]);
+  }, [currentUser, retryProfile]);
 
+  // Blog and posts already load with the profile. Only fetch the secondary
+  // activity tabs when selected, and never treat an empty result as 'loading'.
   useEffect(() => {
-    if (activeTab !== 'posts' || posts.length > 0) return;
-    let mounted = true;
-    getAccountPosts('posts', currentUser, 20)
-      .then((items) => {
-        if (mounted) {
-          const seen = new Set<string>();
-          const unique = (items || []).filter(p => {
-            const key = `${p.author}/${p.permlink}`;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          });
-          setPosts(unique);
-          setProfileCache(currentUser, { posts: unique });
-          if (unique.length < 15) setHasMorePosts(false);
-        }
-      })
-      .catch(() => {
-        if (mounted) setPosts([]);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [activeTab, posts.length, currentUser]);
-
-  useEffect(() => {
-    if (activeTab !== 'blog' || blogPosts.length > 0) return;
-    let mounted = true;
-    getAccountPosts('blog', currentUser, 20)
-      .then((items) => {
-        if (mounted) {
-          const seen = new Set<string>();
-          const unique = (items || []).filter(p => {
-            const key = `${p.author}/${p.permlink}`;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          });
-          setBlogPosts(unique);
-          setProfileCache(currentUser, { blogPosts: unique });
-          if (unique.length < 15) setHasMoreBlog(false);
-        }
-      })
-      .catch(() => {
-        if (mounted) setBlogPosts([]);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [activeTab, blogPosts.length, currentUser]);
-
-  useEffect(() => {
-    if (activeTab !== 'comments') return;
-    if (comments.length > 0) return;
-
-    // Check SWR cache first for instant render
-    const cached = getProfileCache(currentUser);
-    if (cached && cached.comments && cached.comments.length > 0) {
-      setComments(cached.comments);
-      setLoadingComments(false);
-    } else {
-      setLoadingComments(true);
+    if (activeTab !== 'comments' && activeTab !== 'replies') return;
+    const isComments = activeTab === 'comments';
+    const setPending = isComments ? setLoadingComments : setLoadingReplies;
+    if ((isComments ? comments : replies).length > 0) {
+      setPending(false);
+      return;
     }
-
     let mounted = true;
-    getAccountPosts('comments', currentUser, 20)
-      .then((items) => {
-        if (mounted) {
-          const seen = new Set<string>();
-          const unique = (items || []).filter(p => {
-            const key = `${p.author}/${p.permlink}`;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          });
+    setPending(true);
+    getAccountPosts(activeTab, currentUser, 20)
+      .then(items => {
+        if (!mounted) return;
+        const unique = newProfilePosts(items);
+        if (isComments) {
           setComments(unique);
+          setHasMoreComments(items.length === 20);
           setProfileCache(currentUser, { comments: unique });
-          if (unique.length < 15) setHasMoreComments(false);
-        }
-      })
-      .catch(() => {
-        if (mounted && comments.length === 0) setComments([]);
-      })
-      .finally(() => {
-        if (mounted) setLoadingComments(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [activeTab, currentUser]);
-
-  useEffect(() => {
-    if (activeTab !== 'replies') return;
-    if (replies.length > 0) return;
-
-    // Check SWR cache first for instant render
-    const cached = getProfileCache(currentUser);
-    if (cached && cached.replies && cached.replies.length > 0) {
-      setReplies(cached.replies);
-      setLoadingReplies(false);
-    } else {
-      setLoadingReplies(true);
-    }
-
-    let mounted = true;
-    getAccountPosts('replies', currentUser, 20)
-      .then((items) => {
-        if (mounted) {
-          const seen = new Set<string>();
-          const unique = (items || []).filter(p => {
-            const key = `${p.author}/${p.permlink}`;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          });
+        } else {
           setReplies(unique);
+          setHasMoreReplies(items.length === 20);
           setProfileCache(currentUser, { replies: unique });
-          if (unique.length < 15) setHasMoreReplies(false);
         }
       })
-      .catch(() => {
-        if (mounted && replies.length === 0) setReplies([]);
-      })
-      .finally(() => {
-        if (mounted) setLoadingReplies(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [activeTab, currentUser]);
+      .catch(() => { if (mounted) setTabError(activeTab); })
+      .finally(() => { if (mounted) setPending(false); });
+    return () => { mounted = false; };
+  }, [activeTab, currentUser, retryTab]);
 
   useEffect(() => {
     if (activeTab !== 'mentions') return;
@@ -451,63 +318,13 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
     };
   }, [activeTab, currentUser]);
 
-  const tagStats = useMemo(() => {
-    const counts = new Map<string, number>();
-    const allPosts = [...blogPosts, ...posts];
-    allPosts.forEach((post) => {
-      extractPostTags(post).forEach((tag) => {
-        counts.set(tag, (counts.get(tag) || 0) + 1);
-      });
-    });
-    return [...counts.entries()]
-      .map(([tag, count]) => ({
-        tag,
-        count,
-        weight: count * (isNoiseTag(tag) ? 0.25 : 1),
-        category: findCategoryByTag(tag)
-      }))
-      .sort((a, b) => b.weight - a.weight || b.count - a.count);
-  }, [blogPosts, posts]);
+  const visibleBlogPosts = useMemo(() => blogPosts.filter(post =>
+    !mutedUsersList.includes(post.author.toLowerCase())
+  ), [blogPosts, mutedUsersList]);
 
-  const communities = useMemo(() => {
-    const groups = new Map<string, { name: string; title: string; count: number }>();
-    const allPosts = [...blogPosts, ...posts];
-    allPosts.forEach((post) => {
-      const community = postCommunity(post);
-      if (!community) return;
-      const current = groups.get(community.name) || { ...community, count: 0 };
-      current.count += 1;
-      if (community.title !== community.name) current.title = community.title;
-      groups.set(community.name, current);
-    });
-    return [...groups.values()].sort((a, b) => b.count - a.count).slice(0, 6);
-  }, [blogPosts, posts]);
-
-  const visibleBlogPosts = useMemo(() => {
-    return blogPosts.filter((post) => {
-      if (mutedUsersList.includes(post.author.toLowerCase())) return false;
-      const tags = extractPostTags(post);
-      if (selectedTag && !tags.includes(selectedTag)) return false;
-      if (selectedTopic) {
-        const matchesTopic = tags.some((tag) => findCategoryByTag(tag)?.tag === selectedTopic);
-        if (!matchesTopic) return false;
-      }
-      return true;
-    });
-  }, [blogPosts, selectedTag, selectedTopic, mutedUsersList]);
-
-  const visiblePosts = useMemo(() => {
-    return posts.filter((post) => {
-      if (mutedUsersList.includes(post.author.toLowerCase())) return false;
-      const tags = extractPostTags(post);
-      if (selectedTag && !tags.includes(selectedTag)) return false;
-      if (selectedTopic) {
-        const matchesTopic = tags.some((tag) => findCategoryByTag(tag)?.tag === selectedTopic);
-        if (!matchesTopic) return false;
-      }
-      return true;
-    });
-  }, [posts, selectedTag, selectedTopic, mutedUsersList]);
+  const visiblePosts = useMemo(() => posts.filter(post =>
+    !mutedUsersList.includes(post.author.toLowerCase())
+  ), [posts, mutedUsersList]);
 
   const visibleComments = useMemo(() => {
     return comments.filter((c) => !mutedUsersList.includes(c.author.toLowerCase()));
@@ -524,20 +341,9 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
     });
   }, [mentions, mutedUsersList]);
 
-  const isTabLoading = useMemo(() => {
-    if (activeTab === 'comments') return loadingComments || (comments.length === 0 && hasMoreComments);
-    if (activeTab === 'replies') return loadingReplies || (replies.length === 0 && hasMoreReplies);
-    if (activeTab === 'mentions') return loadingMentions;
-    return false;
-  }, [activeTab, loadingComments, loadingReplies, loadingMentions, comments.length, replies.length, hasMoreComments, hasMoreReplies]);
-
-  const lookupUser = (event: React.FormEvent) => {
-    event.preventDefault();
-    const clean = lookup.replace(/^@/, '').trim().toLowerCase();
-    if (!clean) return;
-    onOpenUser(clean);
-    setLookup('');
-  };
+  const isTabLoading = (activeTab === 'comments' && loadingComments)
+    || (activeTab === 'replies' && loadingReplies)
+    || (activeTab === 'mentions' && loadingMentions);
 
   const loadMore = async () => {
     let list: HivePost[] = [];
@@ -556,20 +362,15 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
       sort = 'blog';
     }
 
-    if (loadingMore || list.length === 0 || !currentHasMore) return;
+    if (paginationPending.current || list.length === 0 || !currentHasMore || pageError === activeTab) return;
+    paginationPending.current = true;
     const last = list[list.length - 1];
     setLoadingMore(true);
     try {
       const more = await getAccountPosts(sort, currentUser, 20, true, last.author, last.permlink);
-      const existingKeys = new Set(list.map(p => `${p.author}/${p.permlink}`));
-      const fresh = (more || []).filter((post) => {
-        const key = `${post.author}/${post.permlink}`;
-        if (existingKeys.has(key)) return false;
-        existingKeys.add(key);
-        return true;
-      });
+      const fresh = newProfilePosts(more, list);
 
-      if (fresh.length === 0 || (more || []).length < 15) {
+      if (fresh.length === 0 || more.length < 20) {
         if (activeTab === 'comments') setHasMoreComments(false);
         else if (activeTab === 'replies') setHasMoreReplies(false);
         else if (activeTab === 'posts') setHasMorePosts(false);
@@ -577,68 +378,52 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
       }
 
       if (fresh.length > 0) {
-        if (activeTab === 'comments') {
-          setComments((prev) => {
-            const next = [...prev, ...fresh];
-            setProfileCache(currentUser, { comments: next });
-            return next;
-          });
-        } else if (activeTab === 'replies') {
-          setReplies((prev) => {
-            const next = [...prev, ...fresh];
-            setProfileCache(currentUser, { replies: next });
-            return next;
-          });
-        } else if (activeTab === 'posts') {
-          setPosts((prev) => {
-            const next = [...prev, ...fresh];
-            setProfileCache(currentUser, { posts: next });
-            return next;
-          });
-        } else {
-          setBlogPosts((prev) => {
-            const next = [...prev, ...fresh];
-            setProfileCache(currentUser, { blogPosts: next });
-            return next;
-          });
-        }
+        const next = [...list, ...fresh];
+        if (sort === 'comments') setComments(next);
+        else if (sort === 'replies') setReplies(next);
+        else if (sort === 'posts') setPosts(next);
+        else setBlogPosts(next);
+        setProfileCache(currentUser, { [sort === 'blog' ? 'blogPosts' : sort]: next });
       }
+    } catch {
+      // A visible sentinel would otherwise request a failing page on every render.
+      setPageError(activeTab);
     } finally {
+      paginationPending.current = false;
       setLoadingMore(false);
     }
   };
 
-  let metaProfile: any = profile?.metadata?.profile || {};
-  if (!metaProfile.name && account?.posting_json_metadata) {
-    try {
-      metaProfile = JSON.parse(account.posting_json_metadata)?.profile || {};
-    } catch {
-      metaProfile = {};
-    }
-  }
-
+  const metaProfile = useMemo(() => readProfileFields(profile?.metadata?.profile, account?.posting_json_metadata),
+    [profile, account?.posting_json_metadata]);
   const isUserMuted = isMuted(currentUser);
 
-  const handleFollowToggle = async () => {
+  const changeRelation = async (kind: 'follow' | 'mute') => {
+    if (pendingRelation || isOwner) return;
     if (!authUser) {
       window.dispatchEvent(new CustomEvent('nebulosa:open-login'));
       return;
     }
-    const nextFollow = !isUserFollowing;
-    const res = await KeychainService.followUser(authUser.username, currentUser, nextFollow);
-    if (res.success) {
-      refreshFollowing();
-    }
-  };
-
-  const handleMuteToggle = async () => {
-    if (!authUser) {
-      window.dispatchEvent(new CustomEvent('nebulosa:open-login'));
-      return;
-    }
-    const err = await toggleMuteUser(currentUser);
-    if (err) {
-      alert(err);
+    setPendingRelation(kind);
+    setRelationError('');
+    try {
+      if (kind === 'mute') {
+        const error = await toggleMuteUser(currentUser);
+        if (error) setRelationError(error);
+      } else {
+        const result = await KeychainService.followUser(authUser.username, currentUser, !isUserFollowing);
+        if (!result.success) {
+          setRelationError(result.message || result.error || 'Could not update following.');
+          return;
+        }
+        setFollowingUsersList(previous => isUserFollowing
+          ? previous.filter(name => name.toLowerCase() !== currentUser)
+          : [...new Set([...previous, currentUser])]);
+      }
+    } catch {
+      setRelationError('Could not update this account. Please try again.');
+    } finally {
+      setPendingRelation(null);
     }
   };
 
@@ -648,7 +433,8 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
       return false;
     }
     if (!body.trim()) return false;
-    const res = await KeychainService.postComment(authUser.username, post.author, post.permlink, body.trim());
+    const res = await KeychainService.postComment(authUser.username, post.author, post.permlink, body.trim())
+      .catch(() => ({ success: false, message: 'Could not submit your reply. Please try again.' }));
     if (res.success) {
       setTimeout(() => {
         getAccountPosts('replies', currentUser, 20, true).then((items) => {
@@ -663,20 +449,19 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
   };
 
   const handleSaveToBlockchain = async (profileData?: ProfileMetadataForm) => {
-    if (!authUser || !isOwner) return;
+    if (!authUser || !isOwner || isSavingStyle) return;
     setIsSavingStyle(true);
     setSaveMessage(null);
     try {
-      let profileSuccess = true;
-      let profileMsg = '';
-
       if (profileData) {
         const resProfile = await KeychainService.updateProfile(authUser.username, {
           ...profileData,
           theme_id: style.themeId
         });
-        profileSuccess = resProfile.success;
-        profileMsg = resProfile.message || '';
+        if (!resProfile.success) {
+          setSaveMessage({ type: 'error', text: resProfile.message || resProfile.error || 'Profile update was not approved.' });
+          return; // Do not open a second signing request after a rejected first one.
+        }
 
         setAccount((prev) => {
           if (!prev) return prev;
@@ -707,26 +492,25 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
 
       const resStyle = await saveProfileStyleToBlockchain(authUser.username, style);
 
-      setIsSavingStyle(false);
-      const overallSuccess = profileSuccess || resStyle.success;
-      setSaveMessage({
-        type: overallSuccess ? 'success' : 'error',
-        text: overallSuccess
-          ? 'Profile & theme published to Hive!'
-          : (profileMsg || resStyle.message || 'Failed to publish to Hive.')
-      });
-      if (overallSuccess) {
-        setTimeout(() => setSaveMessage(null), 4000);
+      if (!resStyle.success) {
+        const prefix = profileData ? 'Profile updated, but the layout was not published. ' : '';
+        setSaveMessage({ type: 'error', text: prefix + (resStyle.message || 'Could not publish the layout.') });
+        return;
       }
+      setSaveMessage({ type: 'success', text: profileData ? 'Profile and layout published to Hive.' : 'Layout published to Hive.' });
     } catch (err: any) {
-      setIsSavingStyle(false);
       setSaveMessage({ type: 'error', text: err?.message || 'Error saving profile.' });
+    } finally {
+      setIsSavingStyle(false);
     }
   };
 
   const handleSaveLocalDraft = (profileData?: ProfileMetadataForm) => {
     if (!authUser || !isOwner) return;
-    saveProfileStyleLocal(authUser.username, style);
+    if (!saveProfileStyleLocal(authUser.username, style)) {
+      setSaveMessage({ type: 'error', text: 'Could not save the draft. Check browser storage and try again.' });
+      return;
+    }
     if (profileData) {
       setProfile((prev: any) => ({
         ...prev,
@@ -742,14 +526,8 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
     }
     setSaveMessage({
       type: 'success',
-      text: 'Saved in local cache!'
+      text: 'Theme saved on this device. Profile edits are only a preview.'
     });
-    setTimeout(() => setSaveMessage(null), 3000);
-  };
-
-  const handleResetToDefault = () => {
-    const def = resetProfileStyleLocal(currentUser);
-    setStyle(def);
   };
 
   const handleVote = async (post: HivePost, weight: number) => {
@@ -778,16 +556,16 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
     }
   };
 
-  // Modular Section Renderer (Legacy - themes now build their own)
-  const renderSection = useCallback(
-    (secId: ProfileSectionId) => {
-      // This is kept for backward compatibility if any theme still uses it
-      // but new themes should build their own HTML
-      return null;
-    },
-    []
-  );
-
+  const retryActivity = () => {
+    if (tabError === activeTab) {
+      setTabError(null);
+      setRetryTab(value => value + 1);
+    } else {
+      setPageError(null);
+    }
+  };
+  const wallpaper = getSafeImageUrl(effectiveStyle.backgroundUrl, { width: 1600, requireProxy: true });
+  const isDefaultTheme = getThemeById(style.themeId).id === 'clean-slate';
   const [connectionParams] = useSearchParams();
   const connectionType = connectionParams.get('list');
 
@@ -820,11 +598,11 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
       )}
 
       {/* Isolated Wallpaper Background Layer for Profile */}
-      {effectiveStyle.backgroundUrl && (
+      {wallpaper && (
         <div
           className="fixed inset-0 pointer-events-none z-0 bg-cover bg-center transition-all duration-300"
           style={{
-            backgroundImage: `url(${effectiveStyle.backgroundUrl})`,
+            backgroundImage: `url("${wallpaper}")`,
             filter: (effectiveStyle.backgroundBlur > 0 && !isCustomizerOpen) ? `blur(${effectiveStyle.backgroundBlur}px)` : undefined,
             transform: (effectiveStyle.backgroundBlur > 0 && !isCustomizerOpen) ? 'scale(1.05)' : undefined
           }}
@@ -839,10 +617,10 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
       <div className="relative z-10 max-w-full mx-auto px-2 sm:px-6 pb-16 animate-in fade-in duration-150">
 
 
-        {!isProfileRelation(connectionType) && (
+        {!isProfileRelation(connectionType) && !isDefaultTheme && (
             <nav aria-label="Connections and moderation" className="mx-auto flex w-full max-w-[1392px] flex-wrap justify-end gap-2 pt-4 text-xs font-semibold text-slate-500 dark:text-slate-400">
               <BlacklistFlair username={currentUser} />
-              {!isOwner && effectiveStyle.themeId !== 'clean-slate' && <Link to={`/chat?to=${encodeURIComponent(currentUser)}`} className="rounded-xl bg-blue-600 px-3 py-2 text-white hover:bg-blue-700">Send message</Link>}
+              {!isOwner && <Link to={`/chat?to=${encodeURIComponent(currentUser)}`} className="rounded-xl bg-blue-600 px-3 py-2 text-white hover:bg-blue-700">Send message</Link>}
               <Link className="rounded-lg px-3 py-2 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-slate-800" to={`/lists?owner=${encodeURIComponent(currentUser)}`}>Public lists</Link>
               <Link className="rounded-lg px-3 py-2 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-slate-800" to={`?list=followers`}>Followers</Link>
               <Link className="rounded-lg px-3 py-2 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-slate-800" to={`?list=following`}>Following</Link>
@@ -860,15 +638,21 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
             <p className="text-sm font-bold text-rose-600 dark:text-rose-400">{error}</p>
             <button
               type="button"
-              onClick={() => onOpenUser('ecency')}
+              onClick={() => setRetryProfile(attempt => attempt + 1)}
               className="text-xs font-bold text-blue-600 hover:underline"
             >
-              Try opening @ecency
+              Retry profile
             </button>
           </div>
         ) : account && (
           <>
 
+            {relationError && <p role="alert" className="mx-auto mt-3 max-w-[1392px] wrap-anywhere rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200">{relationError}</p>}
+            {!isDefaultTheme && (tabError === activeTab || pageError === activeTab) && (
+              <p role="alert" className="mx-auto max-w-[1392px] rounded-xl bg-rose-50 px-3 text-sm text-rose-800">
+                Could not load {activeTab}. <button type="button" className="min-h-10 px-2 underline" onClick={retryActivity}>Retry</button>
+              </p>
+            )}
             {(() => {
               const theme = getThemeById(style.themeId);
               const ThemeLayout = theme.Layout;
@@ -883,7 +667,7 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
               return (
                 <ThemeLayout
                   account={account}
-                  profile={profile}
+                  profile={{ ...profile, metadata: { ...profile?.metadata, profile: metaProfile } }}
                   blog={visibleBlogPosts}
                   blogPosts={visibleBlogPosts}
                   posts={visiblePosts}
@@ -898,13 +682,14 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
                   postCount={postCount}
                   isOwner={isOwner}
                   isFollowing={isUserFollowing}
-                  onFollowToggle={handleFollowToggle}
+                  pendingRelation={pendingRelation}
+                  onFollowToggle={() => changeRelation('follow')}
                   isMuted={isUserMuted}
-                  onMuteToggle={handleMuteToggle}
+                  onMuteToggle={() => changeRelation('mute')}
                   onCommentReply={handleCommentReply}
                   onVote={handleVote}
                   onReblog={handleReblog}
-                  onOpenCustomizer={() => setIsCustomizerOpen(true)}
+                  onOpenCustomizer={() => { setSaveMessage(null); setIsCustomizerOpen(true); }}
                   onSelectPost={(post) => onSelectPost(post, {
                     themeId: effectiveStyle.themeId,
                     accentColor: effectiveStyle.accentColor,
@@ -919,7 +704,9 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
                   setActiveTab={handleTabChange}
                   loadingMore={loadingMore}
                   onLoadMore={loadMore}
-                  hasMore={currentHasMore}
+                  hasMore={currentHasMore && pageError !== activeTab}
+                  activityError={tabError === activeTab ? 'initial' : pageError === activeTab ? 'next' : undefined}
+                  retryActivity={retryActivity}
                   tabLoading={isTabLoading}
                 />
               );
@@ -930,18 +717,11 @@ const ProfilePageContent: React.FC<ProfilePageProps> = ({
 
       {/* In-Place Profile Customizer Drawer */}
       <ProfileCustomizerDrawer
-        isOpen={isCustomizerOpen}
+        isOpen={isOwner && isCustomizerOpen}
         onClose={() => setIsCustomizerOpen(false)}
         style={style}
         onChange={setStyle}
-        initialProfile={{
-          name: metaProfile.name || '',
-          about: metaProfile.about || '',
-          profile_image: metaProfile.profile_image || '',
-          cover_image: metaProfile.cover_image || '',
-          website: metaProfile.website || '',
-          location: metaProfile.location || ''
-        }}
+        initialProfile={metaProfile}
         onSaveToBlockchain={handleSaveToBlockchain}
         onSaveLocalDraft={handleSaveLocalDraft}
         isSaving={isSavingStyle}

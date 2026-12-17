@@ -1,131 +1,25 @@
 import DOMPurify from 'dompurify';
 import { buildVideoFacadeHtml, transformVideoEmbedsInMarkdown } from './videoEmbeds';
-import { hasUrlCredentials } from './urlSafety';
+import { hasUrlCredentials, isSafeContentLink } from './urlSafety';
+import { getSafeImageUrl } from './imagePolicy';
 
-export const ALLOWED_IMAGE_DOMAINS = [
-  'hive.blog',
-  'ecency.com',
-  'peakd.com',
-  'steemitimages.com',
-  'ipfs.io',
-  'inleo.io',
-  'leopedia.io',
-  'liketu.com',
-  'tenor.com',
-  'giphy.com',
-  'giphyusercontent.com',
-  'static.klipy.com',
-  'static1.klipy.com',
-  'static2.klipy.com',
-  'imgur.com',
-  'ytimg.com',
-  '3speak.tv',
-  '3speak.online',
-  'ipfs-3speak.b-cdn.net',
-  'actifit.io',
-  'skatehype.com',
-  'img.truvvle.com'
-];
-
-function getValidatedProxySource(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    if (parsed.hostname.toLowerCase() !== 'wsrv.nl' || parsed.protocol !== 'https:') return null;
-    const source = parsed.searchParams.get('url');
-    if (!source) return null;
-    const sourceUrl = /^https?:\/\//i.test(source) ? new URL(source) : new URL(`https://${source}`);
-    const host = sourceUrl.hostname.toLowerCase();
-    if (!['http:', 'https:'].includes(sourceUrl.protocol) || host === 'wsrv.nl') return null;
-    const allowed = ALLOWED_IMAGE_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
-    return allowed ? sourceUrl.toString() : null;
-  } catch {
-    return null;
-  }
-}
-
-export function isAllowedImageHost(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase();
-    // Video facades may already contain a wsrv.nl URL. Trust it only when its
-    // source parameter points to one of our allowlisted image hosts.
-    if (host === 'wsrv.nl') {
-      return Boolean(getValidatedProxySource(url));
-    }
-    return ALLOWED_IMAGE_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
-  } catch {
-    return false;
-  }
-}
-
-export function getSafeImageUrl(url: string | null, options?: { width?: number; requireProxy?: boolean }): string | null {
-  if (!url || !isAllowedImageHost(url)) return null;
-  if (options?.requireProxy) {
-    const parsed = new URL(url);
-    if (parsed.username || parsed.password || parsed.port) return null;
-
-    const sourceUrl = parsed.hostname === 'wsrv.nl' ? getValidatedProxySource(url) : parsed.href;
-    if (!sourceUrl) return null;
-    const source = new URL(sourceUrl);
-    if (source.username || source.password || source.port) return null;
-    source.hash = '';
-
-    const params = new URLSearchParams({ url: source.href, w: String(options.width ?? 800), output: 'webp' });
-    return `https://wsrv.nl/?${params.toString()}`;
-  }
-  // 3Speak's own image service already serves optimized WebP posters. Sending
-  // these through a second image proxy has caused broken video thumbnails.
-  try {
-    if (new URL(url).hostname.toLowerCase() === 'images.3speak.tv') return url;
-  } catch {
-    return null;
-  }
-  if (/^https:\/\/wsrv\.nl\//i.test(url)) {
-    const sourceUrl = getValidatedProxySource(url);
-    return sourceUrl ? buildProxiedImageUrl(sourceUrl) : null;
-  }
-  if (!IMAGE_PROXY_ENABLED) return url;
-
-  const stripped = url.replace(/^https?:\/\//, '');
-  const params = new URLSearchParams({
-    url: stripped,
-    w: String(options?.width ?? 800), // miniatura não precisa de 1600px como o corpo do post
-    output: 'webp',
-    default: url
-  });
-  return `https://wsrv.nl/?${params.toString()}`;
-}
-
-// Ativa/desativa o proxy globalmente — útil pra debug ou fallback rápido
-export const IMAGE_PROXY_ENABLED = true;
-
-/**
- * Reescreve a URL pra passar pelo wsrv.nl (ex-images.weserv.nl).
- * IMPORTANTE: só chame isso DEPOIS de confirmar isAllowedImageHost(url) === true.
- * O wsrv.nl busca qualquer URL passada a ele, então nunca proxyie uma URL
- * que ainda não passou pelo whitelist — isso anularia a proteção.
- */
-function buildProxiedImageUrl(originalUrl: string): string {
-  // wsrv.nl exige o host+path sem o "https://" no parâmetro url=
-  const stripped = originalUrl.replace(/^https?:\/\//, '');
-  const params = new URLSearchParams({
-    url: stripped,
-    w: '1600',        // teto de largura: também reduz payload / risco de imagem gigante
-    output: 'webp',   // reencoda; some formatos maliciosos disfarçados de imagem falham aqui
-    default: originalUrl // fallback do próprio wsrv.nl se a busca falhar
-  });
-  return `https://wsrv.nl/?${params.toString()}`;
-}
+export { ALLOWED_IMAGE_DOMAINS, getSafeImageUrl, isAllowedImageHost } from './imagePolicy';
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  // Only links and images may retain URL-bearing attributes.
+  if (node.tagName !== 'IMG') node.removeAttribute('src');
+  if (node.tagName !== 'A') {
+    node.removeAttribute('href');
+    node.removeAttribute('target');
+    node.removeAttribute('rel');
+  }
   if (node.tagName === 'A') {
     const href = node.getAttribute('href') || '';
-    if (hasUrlCredentials(href)) {
+    if (!isSafeContentLink(href)) {
       node.removeAttribute('href');
       node.removeAttribute('target');
       node.removeAttribute('rel');
-      node.setAttribute('title', 'Link blocked: embedded username or password in URL.');
+      if (href) node.setAttribute('title', 'Link blocked: invalid or unsafe URL.');
       return;
     }
     // Hive renders post-body links as relative routes such as /@author or
@@ -147,22 +41,15 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 
   if (node.tagName === 'IMG') {
     node.setAttribute('loading', 'lazy');
-    const src = node.getAttribute('src');
-
-    if (!src || !isAllowedImageHost(src)) {
-      if (src) node.setAttribute('data-blocked-src', src);
+    node.setAttribute('referrerpolicy', 'no-referrer');
+    const safeSrc = getSafeImageUrl(node.getAttribute('src'), { width: 1600 });
+    if (safeSrc) {
+      node.setAttribute('src', safeSrc);
+    } else {
+      node.setAttribute('data-blocked-src', '');
       node.removeAttribute('src');
       node.setAttribute('alt', node.getAttribute('alt') || 'Imagem bloqueada (origem não confiável)');
       node.classList.add('nebulosa-blocked-image');
-    } else {
-      // Domínio confiável: agora sim pode passar pelo proxy com segurança
-      const isValidatedProxy = /^https:\/\/wsrv\.nl\//i.test(src);
-      const is3SpeakPoster = (() => {
-        try { return new URL(src).hostname.toLowerCase() === 'images.3speak.tv'; } catch { return false; }
-      })();
-      const finalSrc = IMAGE_PROXY_ENABLED && !isValidatedProxy && !is3SpeakPoster ? buildProxiedImageUrl(src) : src;
-      node.setAttribute('src', finalSrc);
-      node.setAttribute('data-original-src', src); // guarda o original, útil pra debug/"abrir original"
     }
   }
 });
@@ -487,8 +374,8 @@ function groupAdjacentImages(root: DocumentFragment): void {
           thumbnail.title = `Image ${imageIndex + 1}`;
 
           const thumbnailImage = document.createElement('img');
-          const originalSrc = image.getAttribute('data-original-src') || image.getAttribute('src');
-          thumbnailImage.src = getSafeImageUrl(originalSrc, { width: 112 }) || image.getAttribute('src') || '';
+          const preview = getSafeImageUrl(image.getAttribute('src'), { width: 112 });
+          if (preview) thumbnailImage.src = preview;
           thumbnailImage.alt = '';
           thumbnailImage.loading = 'lazy';
           thumbnailImage.decoding = 'async';
@@ -591,14 +478,16 @@ export function markdownToSafeHtmlWithHeadings(
   // Imagens em Markdown ![alt](url)
   text = text.replace(
     /!\[([\s\S]*?)\]\((https?:\/\/[^\s\)]+)\)/gi,
-    '<img src="$2" alt="$1" />'
+    (_match, alt: string, src: string) =>
+      '<img src="' + escapeHtmlAttribute(src) + '" alt="' + escapeHtmlAttribute(alt) + '" />'
   );
 
   // 🔑 URLs de imagens soltas na linha — agora aceita fronteira de placeholder (\u0000)
   // além de espaço/quebra/">" , cobrindo o caso <center>URL</center>
   text = text.replace(
     /(^|[\s\n>\u0000])(https?:\/\/[^\s<"']+\.(?:png|jpg|jpeg|gif|webp|svg)(?:\?[^\s<"']*)?)(?=$|[\s\n<\u0000])/gi,
-    '$1<img src="$2" alt="Hive Image" />'
+    (_match, prefix: string, src: string) =>
+      prefix + '<img src="' + escapeHtmlAttribute(src) + '" alt="Hive Image" />'
   );
 
   // Markdown links: web URLs, bare domains and Hive @author/permlink routes.

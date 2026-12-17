@@ -1,3 +1,4 @@
+import { getSafeProfileWebsite } from '../../../utils/urlSafety';
 import { PostNsfwGate } from '../../../components/NsfwGate';
 import React, { useState, useEffect, useRef } from 'react';
 import { 
@@ -106,6 +107,7 @@ export const JournalistLayout: React.FC<ThemeProps> = (props) => {
 
   const { openAuthorProfile } = useNavigation();
   const metaProfile = profile?.metadata?.profile || {};
+  const website = getSafeProfileWebsite(metaProfile?.website);
   const avatarUrl = getHiveAvatarUrl(account?.name || '', 'large');
   const coverImage = metaProfile.cover_image ? getSafeImageUrl(metaProfile.cover_image, { width: 1400 }) : null;
 
@@ -669,16 +671,16 @@ export const JournalistLayout: React.FC<ThemeProps> = (props) => {
                   <span className="truncate">{metaProfile.location || "Global Wire"}</span>
                 </div>
                 
-                {metaProfile.website && (
+                {website && (
                   <div className="flex items-center gap-2">
                     <LinkIcon className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                     <a 
-                      href={String(metaProfile.website).startsWith('http') ? String(metaProfile.website) : `https://${String(metaProfile.website)}`}
+                      href={website.href}
                       target="_blank" 
                       rel="noopener noreferrer"
                       className="text-blue-600 dark:text-blue-400 hover:underline truncate"
                     >
-                      {String(metaProfile.website).replace(/^https?:\/\//, '')}
+                      {website.host}{website.pathname === '/' ? '' : website.pathname}
                     </a>
                   </div>
                 )}

@@ -45,9 +45,10 @@ export const LanguageDropdown: React.FC<LanguageDropdownProps> = ({
     };
   }, []);
 
-  // Handle clicking outside
+  // Close both on outside taps and when keyboard focus leaves the menu.
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
+    if (!isOpen) return;
+    const handleOutside = (event: Event) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
         setIsOpen(false);
       }
@@ -55,19 +56,19 @@ export const LanguageDropdown: React.FC<LanguageDropdownProps> = ({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.stopPropagation();
         setIsOpen(false);
+        dropdownRef.current?.querySelector('button')?.focus();
       }
     };
 
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      document.addEventListener('keydown', handleKeyDown);
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 50);
-    }
+    document.addEventListener('pointerdown', handleOutside);
+    document.addEventListener('focusin', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    searchInputRef.current?.focus();
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('focusin', handleOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen]);
@@ -103,6 +104,7 @@ export const LanguageDropdown: React.FC<LanguageDropdownProps> = ({
   }, [languages, searchQuery]);
 
   const handleSelect = (code: string) => {
+    dropdownRef.current?.querySelector('button')?.focus();
     onSelectLanguage(code);
     setIsOpen(false);
     setSearchQuery('');
@@ -118,7 +120,7 @@ export const LanguageDropdown: React.FC<LanguageDropdownProps> = ({
           aria-expanded={isOpen}
           aria-haspopup="listbox"
           title={`Content language: ${currentOption.name}. Click to change.`}
-          className={`p-2 rounded-full transition cursor-pointer relative flex items-center justify-center ${
+          className={`size-11 rounded-full transition cursor-pointer relative flex items-center justify-center ${
             selectedLanguage !== 'global'
               ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700'
               : 'text-gray-600 dark:text-slate-300 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-slate-800'
@@ -173,7 +175,7 @@ export const LanguageDropdown: React.FC<LanguageDropdownProps> = ({
       {isOpen && (
         <div
           role="listbox"
-          className={`absolute ${iconOnly ? 'right-0' : 'left-0 sm:left-auto sm:right-0 md:left-0'} mt-1.5 w-64 rounded-2xl bg-white dark:bg-slate-900 shadow-[0_10px_30px_rgba(0,0,0,0.12)] border border-gray-100 dark:border-slate-800 p-2 z-50 focus:outline-none animate-in fade-in zoom-in-95 duration-100 text-gray-800 dark:text-slate-200`}
+          className={`absolute ${iconOnly ? 'end-0 max-w-[calc(100vw-5rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain' : 'left-0 sm:left-auto sm:right-0 md:left-0'} mt-1.5 w-64 rounded-2xl bg-white dark:bg-slate-900 shadow-[0_10px_30px_rgba(0,0,0,0.12)] border border-gray-100 dark:border-slate-800 p-2 z-50 focus:outline-none animate-in fade-in zoom-in-95 duration-100 text-gray-800 dark:text-slate-200`}
         >
           {/* Search bar */}
           <div className="relative mb-2">
@@ -183,13 +185,15 @@ export const LanguageDropdown: React.FC<LanguageDropdownProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Search languages"
               placeholder="Search 20+ languages..."
               className="w-full pl-8 pr-7 py-1 text-xs bg-gray-50 dark:bg-slate-800 border border-gray-100 dark:border-slate-700 rounded-xl text-gray-800 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500 focus:bg-white dark:focus:bg-slate-800 transition"
             />
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                aria-label="Clear language filter"
+                onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="w-3 h-3" />

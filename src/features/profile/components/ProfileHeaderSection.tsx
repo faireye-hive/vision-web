@@ -1,4 +1,5 @@
 import React from 'react';
+import { getSafeImageUrl } from '../../../utils/imagePolicy';
 import { CheckCircle2, Settings, UserPlus, UserMinus } from 'lucide-react';
 import { HiveAccount, calculateReputation, calculateVotingPower, getHiveAvatarUrl } from '../../../services/hiveApi';
 import { ProfileCustomStyle, BORDER_RADIUS_CLASSES } from '../profileStyleTypes';
@@ -25,6 +26,7 @@ export const ProfileHeaderSection: React.FC<ProfileHeaderSectionProps> = ({
   onFollowToggle,
   onOpenCustomizer
 }) => {
+  const cover = getSafeImageUrl(metaProfile?.cover_image, { width: 1600 });
   const reputation = account ? calculateReputation(account.reputation) : 25;
   const votingPower = account ? calculateVotingPower(account.voting_power, account.last_vote_time) : 100;
 
@@ -114,9 +116,9 @@ export const ProfileHeaderSection: React.FC<ProfileHeaderSectionProps> = ({
     showDecorativeTag?: boolean;
   }) => (
     <div className={`relative bg-slate-950 overflow-hidden group ${className}`}>
-      {metaProfile?.cover_image ? (
+      {cover ? (
         <img
-          src={metaProfile.cover_image}
+          src={cover}
           alt=""
           className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
           onError={(e) => {

@@ -29,12 +29,12 @@ import {
   HivePost,
   calculateReputation,
   getHiveAvatarUrl,
-  getPostThumbnail,
   getPostSnippet,
   getRebloggedBy
 } from '../services/hiveApi';
 import { KeychainService, CurrentUser } from '../services/keychain';
-import { getSafeImageUrl } from '../utils/sanitize';
+import { getSafeImageUrl } from '../utils/imagePolicy';
+import { getPostGallery } from '../utils/postImages';
 import { VoteWeightDialog } from './VoteWeightDialog';
 
 export interface GalleryPostCardProps {
@@ -147,50 +147,8 @@ const GalleryPostCardContent: React.FC<GalleryPostCardProps> = ({
 
   const rep = calculateReputation(post.author_reputation);
   const avatarUrl = getHiveAvatarUrl(post.author, 'small');
-  const rawThumbnail = getPostThumbnail(post);
-  const thumbnail = getSafeImageUrl(rawThumbnail, { width: 900 });
+  const postImages = useMemo(() => getPostGallery(post), [post.json_metadata, post.body]);
   const snippet = getPostSnippet(post.body, 100);
-
-  // Extract all images in the post for gallery view
-  const postImages = useMemo(() => {
-    const list: string[] = [];
-    if (rawThumbnail) list.push(rawThumbnail);
-
-    if (post.json_metadata) {
-      try {
-        const meta =
-          typeof post.json_metadata === 'string'
-            ? JSON.parse(post.json_metadata)
-            : post.json_metadata;
-        if (Array.isArray(meta?.image)) {
-          for (const img of meta.image) {
-            if (typeof img === 'string' && img.startsWith('http') && !list.includes(img)) {
-              list.push(img);
-            }
-          }
-        }
-      } catch {}
-    }
-
-    if (post.body) {
-      const mdImgRegex = /!\[.*?\]\((https?:\/\/[^\s\)]+)\)/g;
-      let match;
-      while ((match = mdImgRegex.exec(post.body)) !== null) {
-        if (!list.includes(match[1])) list.push(match[1]);
-      }
-      const htmlImgRegex = /<img[^>]+src=["'](https?:\/\/[^"']+)["']/g;
-      while ((match = htmlImgRegex.exec(post.body)) !== null) {
-        if (!list.includes(match[1])) list.push(match[1]);
-      }
-    }
-
-    const filtered = Array.from(
-      new Set(list.filter((u) => u && !u.includes('avatar') && !u.startsWith('data:')))
-    );
-    return filtered.length > 0 ? filtered : rawThumbnail ? [rawThumbnail] : [];
-  }, [post.json_metadata, post.body, rawThumbnail]);
-
-
 
   // Mouse wheel listener for the Lightbox Gallery modal
   useEffect(() => {
@@ -333,7 +291,7 @@ const GalleryPostCardContent: React.FC<GalleryPostCardProps> = ({
     }
   };
 
-  const currentImageSrc = postImages[cardImageIndex] || thumbnail;
+  const currentImageSrc = getSafeImageUrl(postImages[cardImageIndex] || postImages[0], { width: 900 });
 
   return (
     <article
@@ -985,7 +943,7 @@ const GalleryPostCardContent: React.FC<GalleryPostCardProps> = ({
                 >
                   <img
                     id={`${uid}-lightbox-thumb-img-${i}`}
-                    src={src}
+                    src={getSafeImageUrl(src, { width: 112 }) ?? undefined}
                     alt=""
                     className="w-12 h-12 object-cover rounded-lg bg-black/40"
                   />

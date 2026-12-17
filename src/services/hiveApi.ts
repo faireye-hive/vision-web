@@ -3,7 +3,7 @@
  * Zero heavy backend, zero database, zero ENV secrets.
  */
 import { apiCache, CACHE_TTL, fetchWithCache } from './apiCache';
-import { getSafeImageUrl } from '../utils/sanitize';
+export { getPostThumbnail } from '../utils/postImages';
 import { getSmartAccountsActivity, noteAccountActivity } from './accountsCache';
 import { getHiveAvatarUrl, resolveHiveAvatarUrl } from '../utils/hiveAvatar';
 import { fetchJsonWithTimeout } from './http';
@@ -1305,45 +1305,6 @@ export function calculateVotingPower(vp: number, lastVoteTime: string): number {
   const regenerated = (elapsed * 2000) / 86400;
   const currentVP = Math.min(10000, vp + regenerated);
   return Math.round(currentVP / 100);
-}
-
-/**
- * Extract image URL from markdown or JSON metadata
- */
-export function getPostThumbnail(post: HivePost): string | null {
-  try {
-    const meta = typeof post.json_metadata === 'string'
-      ? JSON.parse(post.json_metadata)
-      : (post.json_metadata || {});
-
-    // Check 3Speak video thumbnail fields first
-    if (meta.video?.thumbnail && typeof meta.video.thumbnail === 'string') {
-      return meta.video.thumbnail;
-    }
-    if (Array.isArray(meta.video?.info?.sourceMap)) {
-      const item = meta.video.info.sourceMap.find(
-        (s: any) => s.type === 'thumbnail' || s.url?.includes('thumbnail') || s.url?.includes('images.3speak.tv')
-      );
-      if (item?.url && typeof item.url === 'string') return item.url;
-    }
-    if (meta.thumbnail && typeof meta.thumbnail === 'string') {
-      return meta.thumbnail;
-    }
-    if (meta.image && Array.isArray(meta.image) && meta.image[0]) {
-      return meta.image[0];
-    }
-  } catch {
-    // Ignore JSON parsing errors
-  }
-
-  // Fallback: search regex for first markdown or html image in body
-  const imgRegex = /!\[.*?\]\((https?:\/\/[^\s\)]+)\)|<img[^>]+src=["'](https?:\/\/[^"']+)["']/i;
-  const match = post.body?.match(imgRegex);
-  if (match) {
-    return match[1] || match[2] || null;
-  }
-
-  return null;
 }
 
 /**

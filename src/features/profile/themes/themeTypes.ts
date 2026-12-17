@@ -24,6 +24,7 @@ export interface ThemeProps {
   // App State & Callbacks
   isOwner: boolean;
   isFollowing: boolean;
+  pendingRelation?: 'follow' | 'mute' | null;
   onFollowToggle: () => void;
   isMuted?: boolean;
   onMuteToggle?: () => void;
@@ -42,6 +43,8 @@ export interface ThemeProps {
   onLoadMore: () => void;
   hasMore?: boolean;
   tabLoading?: boolean;
+  activityError?: 'initial' | 'next';
+  retryActivity?: () => void;
 }
 
 export interface ProfileTheme {

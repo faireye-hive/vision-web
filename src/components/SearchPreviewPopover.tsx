@@ -1,3 +1,4 @@
+import { readRecentSearches } from '../utils/navbarSearch';
 import { NsfwGate } from './NsfwGate';
 import { isNsfwContent } from '../utils/nsfw';
 import { handleImageFallback } from '../utils/imageFallback';
@@ -15,7 +16,6 @@ interface SearchPreviewPopoverProps {
   onSelectCommunity: (communityName: string) => void;
   onSelectTag: (tag: string) => void;
   onSubmitFullSearch: (query: string) => void;
-  isMobile?: boolean;
 }
 
 const RECENT_SEARCHES_KEY = 'hive_recent_searches_v1';
@@ -29,7 +29,6 @@ export const SearchPreviewPopover: React.FC<SearchPreviewPopoverProps> = ({
   onSelectCommunity,
   onSelectTag,
   onSubmitFullSearch,
-  isMobile = false,
 }) => {
   const [creators, setCreators] = useState<CreatorPreview[]>([]);
   const [communities, setCommunities] = useState<HiveCommunity[]>([]);
@@ -42,7 +41,7 @@ export const SearchPreviewPopover: React.FC<SearchPreviewPopoverProps> = ({
     try {
       const stored = localStorage.getItem(RECENT_SEARCHES_KEY);
       if (stored) {
-        setRecentSearches(JSON.parse(stored));
+        setRecentSearches(readRecentSearches(stored).slice(0, MAX_RECENTS));
       }
     } catch {
       // ignore
@@ -110,6 +109,8 @@ export const SearchPreviewPopover: React.FC<SearchPreviewPopoverProps> = ({
       return;
     }
 
+    setCreators([]);
+    setCommunities([]);
     setLoading(true);
     let isCurrent = true;
 
@@ -141,6 +142,7 @@ export const SearchPreviewPopover: React.FC<SearchPreviewPopoverProps> = ({
   if (!isOpen) return null;
 
   const cleanQuery = query.trim();
+  if (!cleanQuery && !recentSearches.length) return null;
   const hasResults = creators.length > 0 || communities.length > 0 || matchedTags.length > 0;
 
   return (
@@ -150,11 +152,7 @@ export const SearchPreviewPopover: React.FC<SearchPreviewPopoverProps> = ({
       role="dialog"
       aria-label="Live search preview"
       onPointerDown={(e) => e.stopPropagation()}
-      className={`${
-        isMobile
-          ? 'w-full mt-2 rounded-2xl'
-          : 'absolute right-0 top-full mt-2 w-80 sm:w-96 max-w-[calc(100vw-24px)] rounded-2xl'
-      } bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 p-2 z-[120] max-h-[min(70vh,560px)] overflow-y-auto overscroll-contain text-xs animate-in fade-in zoom-in-95 duration-100 text-gray-800 dark:text-slate-200 select-none`}
+      className="w-full mt-2 rounded-2xl sm:absolute sm:end-0 sm:top-full sm:w-[min(22rem,50vw)] bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 p-2 z-[120] max-h-[min(65dvh,calc(100dvh-8rem),560px)] overflow-y-auto overscroll-contain text-xs animate-in fade-in zoom-in-95 duration-100 text-gray-800 dark:text-slate-200 select-none"
     >
       {/* Quick Search Action when query is present */}
       {cleanQuery && (
@@ -285,7 +283,7 @@ export const SearchPreviewPopover: React.FC<SearchPreviewPopoverProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  saveRecentSearch(comm.title || comm.name);
+                  saveRecentSearch(comm.name);
                   onSelectCommunity(comm.name);
                   onClose();
                 }}
@@ -343,7 +341,7 @@ export const SearchPreviewPopover: React.FC<SearchPreviewPopoverProps> = ({
 
       {/* Empty result note when typed but nothing matched */}
       {cleanQuery && !loading && !hasResults && (
-        <div className="py-4 text-center text-gray-400 dark:text-slate-500">
+        <div className="py-4 text-center [overflow-wrap:anywhere] text-gray-400 dark:text-slate-500">
           <p className="text-xs">No direct account or community matches found.</p>
           <p className="text-[10px] mt-0.5">Press Enter to search all posts containing "{cleanQuery}".</p>
         </div>

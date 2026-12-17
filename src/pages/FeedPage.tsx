@@ -34,6 +34,9 @@ import { GalleryPostCard } from '../components/GalleryPostCard';
 import { appendUniquePosts } from '../utils/posts';
 import { requestLogin } from '../utils/authEvents';
 
+const INITIAL_ACTIVITY_LIMIT = 45;
+const MAX_ACTIVITY_LIMIT = 100;
+
 export const FeedPage: React.FC = () => {
   const { currentUser } = useAuth();
   const navigate = useNavigate();
@@ -91,6 +94,9 @@ export const FeedPage: React.FC = () => {
   const [posts, setPosts] = useState<HivePost[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [hasMore, setHasMore] = useState(true);
+  const [pageFailed, setPageFailed] = useState(false);
+  const activityLimit = useRef(INITIAL_ACTIVITY_LIMIT);
   const [error, setError] = useState<string | null>(null);
   const queryGen = useRef(0);
   const username = currentUser?.username || '';
@@ -123,7 +129,7 @@ export const FeedPage: React.FC = () => {
   };
 
   const handleTouchEnd = () => {
-    if (pullDistance >= 45) {
+    if (!loading && pullDistance >= 45) {
       fetchPosts(true);
     }
     setPullDistance(0);
@@ -152,14 +158,20 @@ export const FeedPage: React.FC = () => {
   const fetchPosts = useCallback(
     async (isRefresh = false) => {
       const gen = ++queryGen.current;
+      // A stale request's finally must never unlock the next query, so reset
+      // its pagination state here even when it has not settled yet.
+      setLoadingMore(false);
+      setHasMore(true);
+      setPageFailed(false);
+      activityLimit.current = INITIAL_ACTIVITY_LIMIT;
+      setError(null);
+      if (!isRefresh) setPosts([]);
       if (!username && !feedAuthor) {
-        setPosts([]);
         setLoading(false);
         return;
       }
 
       setLoading(true);
-      setError(null);
 
       try {
         let fetched: HivePost[] = [];
@@ -167,9 +179,9 @@ export const FeedPage: React.FC = () => {
           fetched = await getAccountPosts(authorFeedMode, feedAuthor, 20, isRefresh);
         } else if (username) {
           if (followingMode === 'comments') {
-            fetched = await getFollowedCommentsFeed(username, isRefresh);
+            fetched = await getFollowedCommentsFeed(username, isRefresh, INITIAL_ACTIVITY_LIMIT);
           } else if (followingMode === 'mixed') {
-            fetched = await getFollowedMixedFeed(username, isRefresh);
+            fetched = await getFollowedMixedFeed(username, isRefresh, INITIAL_ACTIVITY_LIMIT);
           } else {
             fetched = await getFollowedRootFeed(username, 20, isRefresh);
           }
@@ -188,32 +200,43 @@ export const FeedPage: React.FC = () => {
   );
 
   useEffect(() => {
-    fetchPosts();
+    void fetchPosts();
+    return () => { queryGen.current++; };
   }, [fetchPosts]);
 
   // Load more posts (pagination)
   const handleLoadMore = async () => {
-    if (loadingMore || posts.length === 0) return;
+    if (loading || loadingMore || !hasMore || posts.length === 0) return;
     const gen = queryGen.current;
     setLoadingMore(true);
+    setPageFailed(false);
 
     try {
       const lastPost = posts[posts.length - 1];
       let more: HivePost[] = [];
+      const aggregate = !feedAuthor && followingMode !== 'root';
+      const nextLimit = Math.min(activityLimit.current + 20, MAX_ACTIVITY_LIMIT);
       if (feedAuthor) {
         more = await getAccountPosts(authorFeedMode, feedAuthor, 20, false, lastPost.author, lastPost.permlink);
       } else if (username) {
         if (followingMode === 'root') {
           more = await getFollowedRootFeed(username, 20, false, lastPost.author, lastPost.permlink);
         } else if (followingMode === 'comments') {
-          more = await getFollowedCommentsFeed(username, false, Math.min(posts.length + 20, 100));
+          more = await getFollowedCommentsFeed(username, false, nextLimit);
         } else {
-          more = await getFollowedMixedFeed(username, false, Math.min(posts.length + 20, 100));
+          more = await getFollowedMixedFeed(username, false, nextLimit);
         }
       }
       if (gen !== queryGen.current) return;
-      setPosts((prev) => appendUniquePosts(prev, more));
+      // Bridge cursors are inclusive, and aggregate feeds can return fewer
+      // items than requested. Never request the very same page indefinitely.
+      const merged = appendUniquePosts(posts, more);
+      if (aggregate) activityLimit.current = nextLimit;
+      setHasMore(merged !== posts && (!aggregate || nextLimit < MAX_ACTIVITY_LIMIT));
+      setPosts(merged);
     } catch (err: any) {
+      if (gen !== queryGen.current) return;
+      setPageFailed(true);
       console.error('Failed to load more feed posts:', err);
     } finally {
       if (gen === queryGen.current) setLoadingMore(false);
@@ -479,6 +502,8 @@ export const FeedPage: React.FC = () => {
             {/* Force refresh button (desktop only; mobile uses pull-to-refresh) */}
             <button
               onClick={() => fetchPosts(true)}
+              disabled={loading}
+              aria-label="Force refresh"
               className="p-1.5 text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 rounded-full hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer hidden sm:flex"
               title="Force refresh"
             >
@@ -614,22 +639,26 @@ export const FeedPage: React.FC = () => {
 
           {/* Load More Button */}
           <div className="text-center pt-2 pb-8">
-            <button
-              id="load-more-posts-btn"
-              onClick={handleLoadMore}
-              disabled={loadingMore}
-              title="Fetch older posts from the blockchain"
-              className="px-6 py-2.5 rounded-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 hover:bg-gray-50 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 text-xs font-bold shadow-xs hover:shadow-sm disabled:opacity-50 transition cursor-pointer"
-            >
-              {loadingMore ? (
-                <span className="flex items-center gap-2">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400" />
-                  Loading more stories...
-                </span>
-              ) : (
-                'Load More'
-              )}
-            </button>
+            {!hasMore ? (
+              <p role="status" className="text-xs text-gray-500 dark:text-slate-400">No more posts available.</p>
+            ) : (
+              <button
+                id="load-more-posts-btn"
+                onClick={handleLoadMore}
+                disabled={loadingMore}
+                title="Fetch older posts from the blockchain"
+                className="px-6 py-2.5 rounded-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 hover:bg-gray-50 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 text-xs font-bold shadow-xs hover:shadow-sm disabled:opacity-50 transition cursor-pointer"
+              >
+                {loadingMore ? (
+                  <span className="flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+                    Loading more stories...
+                  </span>
+                ) : (
+                  pageFailed ? 'Retry loading posts' : 'Load More'
+                )}
+              </button>
+            )}
           </div>
         </div>
       ) : filteredOutStats.total > 0 ? (
@@ -655,13 +684,15 @@ export const FeedPage: React.FC = () => {
             >
               Temporarily Pause Filters
             </button>
-            <button
-              onClick={handleLoadMore}
-              disabled={loadingMore}
-              className="px-4 py-2 text-xs bg-white dark:bg-slate-900 hover:bg-gray-50 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-300 rounded-xl font-semibold transition cursor-pointer"
-            >
-              {loadingMore ? 'Loading...' : 'Load More Posts'}
-            </button>
+            {hasMore && (
+              <button
+                onClick={handleLoadMore}
+                disabled={loadingMore}
+                className="px-4 py-2 text-xs bg-white dark:bg-slate-900 hover:bg-gray-50 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-300 rounded-xl font-semibold transition cursor-pointer"
+              >
+                {loadingMore ? 'Loading...' : pageFailed ? 'Retry loading posts' : 'Load More Posts'}
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -671,7 +702,7 @@ export const FeedPage: React.FC = () => {
           <div>
             <h3 className="text-base font-bold text-gray-800 dark:text-white">All loaded posts are reblogs</h3>
             <p className="text-xs text-gray-500 dark:text-slate-400 mt-1 max-w-sm mx-auto leading-relaxed">
-              You unchecked "Reblogs". Check the box or load more posts to view them.
+              {hasMore ? 'You unchecked "Reblogs". Check the box or load more posts to view them.' : 'Check "Reblogs" to view these posts.'}
             </p>
           </div>
           <div className="flex items-center justify-center gap-3">
@@ -681,13 +712,15 @@ export const FeedPage: React.FC = () => {
             >
               Enable Reblogs
             </button>
-            <button
-              onClick={handleLoadMore}
-              disabled={loadingMore}
-              className="px-4 py-2 text-xs bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-300 rounded-full font-semibold transition cursor-pointer"
-            >
-              {loadingMore ? 'Loading...' : 'Load More'}
-            </button>
+            {hasMore && (
+              <button
+                onClick={handleLoadMore}
+                disabled={loadingMore}
+                className="px-4 py-2 text-xs bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-300 rounded-full font-semibold transition cursor-pointer"
+              >
+                {loadingMore ? 'Loading...' : pageFailed ? 'Retry loading posts' : 'Load More'}
+              </button>
+            )}
           </div>
         </div>
       )}

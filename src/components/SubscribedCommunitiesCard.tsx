@@ -1,3 +1,4 @@
+import { getHiveAvatarUrl } from '../utils/hiveAvatar';
 import { handleImageFallback } from '../utils/imageFallback';
 import React from 'react';
 import { Layers } from 'lucide-react';
@@ -54,7 +55,7 @@ export const SubscribedCommunitiesCard: React.FC<SubscribedCommunitiesCardProps>
                   className="flex items-center gap-2.5 text-left focus:outline-none min-w-0 cursor-pointer flex-1"
                 >
                   <img
-                    src={comm.avatar}
+                    src={getHiveAvatarUrl(comm.name, 'small')}
                     alt={comm.title}
                     className="w-8 h-8 rounded-xl object-cover bg-gray-100 dark:bg-slate-800 flex-shrink-0"
                     onError={handleImageFallback}

@@ -5,7 +5,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { communityPath } from '../../utils/communityRoutes';
 import { ArrowUpRight, Check, Plus, ShieldAlert, Users } from 'lucide-react';
-import { getHiveAvatarUrl } from '../../services/hiveApi';
+import { getHiveAvatarUrl, getProxiedHiveAvatarUrl } from '../../utils/hiveAvatar';
 import { ClassifiedCommunity } from '../../utils/communityTaxonomy';
 
 interface CommunityCardProps {
@@ -48,11 +48,11 @@ export const CommunityCard: React.FC<CommunityCardProps> = ({
             aria-label={`Open ${name}`}
           >
             <img
-              src={community.avatar_url || getHiveAvatarUrl(community.name, 'small')}
+              src={getProxiedHiveAvatarUrl(community.avatar_url, community.name, 'small')}
               alt=""
               loading="lazy"
               className="h-12 w-12 shrink-0 rounded-xl border border-slate-200/80 bg-slate-50 object-cover shadow-sm dark:border-slate-700 dark:bg-slate-800"
-              onError={handleImageFallback}
+              onError={event => handleImageFallback(event, getHiveAvatarUrl(community.name, 'small'))}
             />
             <span className="min-w-0">
               <span className="block line-clamp-2 text-[14px] font-bold leading-snug text-slate-900 transition group-hover:text-blue-700 dark:text-slate-100 dark:group-hover:text-blue-300">
