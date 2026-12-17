@@ -39,6 +39,8 @@ import { SnapContent } from './SnapContent';
 import { VoteWeightDialog } from './VoteWeightDialog';
 import { translateMarkdown } from '../services/translationService';
 import { ShortTranslatorDropdown } from './ShortTranslatorDropdown';
+import { SnapCommentCount } from './SnapCommentCount';
+import { formatSnapComments } from '../i18n/snapComments';
 import './ShortDetailView.css';
 
 type ReplyIdentity = Pick<HivePost, 'author' | 'permlink'>;
@@ -74,6 +76,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
   blockedAuthors = []
 }) => {
   const { isMuted, mutedUsersLoading } = useAuth();
+  const { locale, t } = useI18n();
   const [freshDiscussion, setFreshDiscussion] = useState<Record<string, HivePost>>({});
   const discussionMap = useMemo(() => mergePublishedShortReplies(
     { ...initialDiscussionMap, ...freshDiscussion }, recentReplies, currentUser?.username
@@ -264,8 +267,14 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
   const countComments = (nodes: ThreadCommentNode[]): number =>
     nodes.reduce((total, node) => total + 1 + countComments(node.replies), 0);
   const commentCount = countComments(commentTree);
+  const commentLabels = formatSnapComments(locale, commentCount);
   const pendingReadMessage = !isRefreshing && (discussionError ||
     (countComments(allComments) < expectedChildren ? 'Some replies are not available yet.' : ''));
+  const commentStatus = commentCount === 0
+    ? isRefreshing ? 'loading' : pendingReadMessage ? 'unavailable' : undefined
+    : undefined;
+  const commentControlLabel = commentStatus === 'loading' ? t('shorts.commentsLoading')
+    : commentStatus === 'unavailable' ? t('shorts.commentsUnavailable') : commentLabels.viewLabel;
 
   const handleVote = () => {
     if (!currentUser) {
@@ -366,11 +375,6 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
           >
             <RefreshCw aria-hidden="true" size={17} className={isRefreshing ? 'motion-safe:animate-spin' : undefined} />
           </button>
-          <ThreadOptions
-            post={snap}
-            allowShareText={!sensitive && !pending}
-            onMute={onMuteAuthor ? () => { onMuteAuthor(snap.author); onBack(); } : undefined}
-          />
         </div>
       </header>
 
@@ -385,25 +389,35 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
 
         <article className="short-thread__feature">
           <div className="short-thread__feature-inner">
-            <div className="short-thread__author">
-              <button
-                type="button"
-                onClick={() => onSelectAuthor(snap.author)}
-                className="short-thread__avatar-button"
-                aria-label={`View @${snap.author}'s profile`}
-              >
-                <img src={avatarUrl} alt="" width="48" height="48" className="short-thread__avatar" />
-              </button>
-              <div className="min-w-0">
+            <header className="short-thread__feature-header">
+              <div className="short-thread__author">
+                <button
+                  type="button"
+                  onClick={() => onSelectAuthor(snap.author)}
+                  className="short-thread__avatar-button"
+                  aria-label={`View @${snap.author}'s profile`}
+                >
+                  <img src={avatarUrl} alt="" width="36" height="36" className="short-thread__avatar" />
+                </button>
                 <div className="short-thread__byline">
                   <button type="button" onClick={() => onSelectAuthor(snap.author)} className="short-thread__author-name">
                     @{snap.author}
                   </button>
                   <BlacklistFlair username={snap.author} />
+                  {timeAgo && (
+                    <>
+                      <span className="short-thread__byline-dot" aria-hidden="true">·</span>
+                      <time className="short-thread__time" dateTime={snap.created.endsWith('Z') ? snap.created : `${snap.created}Z`}>{timeAgo}</time>
+                    </>
+                  )}
                 </div>
-                {timeAgo && <span className="short-thread__time">{timeAgo}</span>}
               </div>
-            </div>
+              <ThreadOptions
+                post={snap}
+                allowShareText={!sensitive && !pending}
+                onMute={onMuteAuthor ? () => { onMuteAuthor(snap.author); onBack(); } : undefined}
+              />
+            </header>
 
             <NsfwGate key={snapKey} sensitive={sensitive} pending={pending}>
               <SnapContent
@@ -412,7 +426,8 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
                 author={snap.author}
                 permlink={snap.permlink}
                 onSelectTag={onSelectTag}
-                textClassName="short-thread__body prose prose-slate dark:prose-invert max-w-none prose-p:my-2 select-text"
+                textClassName="short-thread__body prose prose-sm dark:prose-invert max-w-none prose-p:my-1.5 select-text"
+                enableTruncation={false}
               />
             </NsfwGate>
           </div>
@@ -428,10 +443,6 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
               <Heart aria-hidden="true" size={17} fill={upvoted ? 'currentColor' : 'none'} />
               <span>{upvoted ? 'Voted' : 'Vote'}</span>
             </button>
-            <a href={`#${discussionId}`} className="short-thread__action" onClick={handleJumpToDiscussion}>
-              <MessageCircle aria-hidden="true" size={17} />
-              <span>{commentCount} {commentCount === 1 ? 'reply' : 'replies'}</span>
-            </a>
             <div className="short-thread__translation">
               <ShortTranslatorDropdown
                 currentLanguage={activeTranslationLang}
@@ -441,6 +452,14 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
                 compact={false}
               />
             </div>
+            <a
+              href={`#${discussionId}`}
+              aria-label={commentControlLabel}
+              className="short-thread__action short-thread__count-link"
+              onClick={handleJumpToDiscussion}
+            >
+              <SnapCommentCount count={commentCount} status={commentStatus} decorative />
+            </a>
             <button
               type="button"
               onClick={() => void handleCopyLink()}
@@ -457,7 +476,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
         <section className="short-thread__discussion" aria-labelledby={discussionId}>
           <header className="short-thread__discussion-heading">
             <h2 id={discussionId} tabIndex={-1} ref={discussionHeading}>Discussion</h2>
-            <span>{commentCount} {commentCount === 1 ? 'reply' : 'replies'}</span>
+            <SnapCommentCount count={commentCount} status={commentStatus} />
           </header>
 
           {replyNotice && <p role="status" className="short-thread__notice short-thread__notice--success"><Check aria-hidden="true" size={16} />{replyNotice}</p>}
@@ -487,7 +506,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
           ) : !pendingReadMessage && (
             <div className="short-thread__empty" role="status">
               <span aria-hidden="true"><MessageCircle size={22} /></span>
-              <p>{isRefreshing ? 'Loading replies…' : allComments.length ? 'No visible replies.' : 'No comments yet. Be the first to reply!'}</p>
+              <p>{isRefreshing ? t('shorts.commentsLoading') : allComments.length ? 'No visible replies.' : 'No comments yet. Be the first to reply!'}</p>
             </div>
           )}
         </section>

@@ -28,7 +28,7 @@ const snap=(permlink,body,extra={})=>({
   active_votes:[],replies:[],children:0,is_paidout:false,json_metadata:'{}',pending_payout_value:'0.000 HBD',...extra,
 });
 const container=(n,children=1)=>({author:'peak.snaps',permlink:'snap-container-'+n,created:date(n),title:'Container '+n,children});
-const tweet=snap('field-notes',fixtureTitle+'\n\n![Safe fixture photo](https://images.hive.blog/shorts-fixture.png)\n\n![Unlisted fixture photo](https://unlisted.invalid/shorts-fixture.png)',{children:1});
+const tweet=snap('field-notes',fixtureTitle+'\n\n![Safe fixture photo](https://images.hive.blog/shorts-fixture.png)\n\n![Unlisted fixture photo](https://unlisted.invalid/shorts-fixture.png)\n\n#art-history',{children:1});
 const rootReply=snap('branch','Thread reply fixture',{author:followedAuthor,parent_author:postAuthor,parent_permlink:tweet.permlink,depth:2,children:1});
 const nested=snap('sub-branch','Nested thread fixture',{author:actor,parent_author:followedAuthor,parent_permlink:rootReply.permlink,depth:3});
 const readOne=snap('my-first-snap','My fixture snap',{author:actor,children:1});
@@ -38,11 +38,13 @@ const rows=[tweet,snap('second',hiddenBody,{created:date(1)}),...Array.from({len
   snap('note-'+i,'Archive note fixture '+i+(i===5?'\n\n'+('unbrokentext'.repeat(64)):''),{created:date(2+i)}))];
 const keyed=(...items)=>Object.fromEntries(items.map(item=>[item.author+'/'+item.permlink,item]));
 
-async function open(width,{catalog,contents,outage,direct,height=860,locale='en',theme='light'}={}){
+async function open(width,{catalog,contents,outage,direct,height=860,locale='en',theme='light',holdFirstDiscussion=false}={}){
   const ctx=await browser.newContext({viewport:{width,height}});
   const log={catalog:[],container:[],discussions:[],images:[],rpc:[],errors:[],broadcast:[]};
   let broken=Boolean(outage);
   let discussionOffline=false;
+  let releaseDiscussion;
+  let firstDiscussion = holdFirstDiscussion ? new Promise(resolve => { releaseDiscussion = resolve; }) : null;
   await ctx.addInitScript(({username,locale,theme})=>{
     try{
       localStorage.setItem('nebulosa_ui_locale',locale);
@@ -110,13 +112,19 @@ async function open(width,{catalog,contents,outage,direct,height=860,locale='en'
     if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
     if(req.resourceType()==='image'){log.images.push(req.url());return route.fulfill({headers,body:pixel,contentType:'image/png'});}
     let payload;try{payload=req.postDataJSON()}catch{}
+    const methods=Array.isArray(payload)?payload:[payload];
+    if(firstDiscussion&&methods.some(item=>item?.method==='bridge.get_discussion'&&item.params?.permlink===tweet.permlink)){
+      const waiting=firstDiscussion;
+      firstDiscussion=null;
+      await waiting;
+    }
     return route.fulfill({headers,json:Array.isArray(payload)?payload.map(rpc):payload?.method?rpc(payload):[]});
   });
   const page=await ctx.newPage();
   page.setDefaultTimeout(7500);
   page.on('pageerror',err=>log.errors.push(err.message));
   await page.goto(origin+(direct||'/shorts'),{waitUntil:'domcontentloaded'});
-  return{page,ctx,log,setDiscussionOffline:value=>{discussionOffline=value}};
+  return{page,ctx,log,releaseDiscussion:()=>releaseDiscussion?.(),setDiscussionOffline:value=>{discussionOffline=value}};
 }
 
 const feed=page=>page.locator('.shorts-page').first();
@@ -219,7 +227,7 @@ async function interfaceTest(width){
       await page.waitForFunction(el=>el===document.activeElement,await launch.elementHandle(),{timeout:2500});
     }
 
-    const details=feed(page).getByRole('button',{name:'View 1 reply',exact:true}).first();
+    const details=feed(page).getByRole('button',{name:process.env.BASELINE?'View 1 reply':'View 1 comment',exact:true}).first();
     await details.click();
     assert.equal(new URL(page.url()).pathname,'/shorts/@'+postAuthor+'/'+tweet.permlink);
     await page.locator('[data-short-reply]').getByText('Thread reply fixture',{exact:true}).first().waitFor();
@@ -267,7 +275,7 @@ async function deepLinkAndScroll(){
     const archive=page.locator('#snap-'+postAuthor+'-note-7');
     await archive.waitFor();
     await archive.scrollIntoViewIfNeeded();
-    const jump=archive.getByRole('button',{name:'View 0 replies',exact:true});
+    const jump=archive.getByRole('button',{name:process.env.BASELINE?'View 0 replies':'View 0 comments',exact:true});
     await jump.click();
     const before=await page.evaluate(()=>Number(sessionStorage.getItem('nebulosa_shorts_scroll')));
     assert.ok(before>0,'Fixture needs a saved nonzero scroll position');
@@ -279,8 +287,40 @@ async function deepLinkAndScroll(){
   }finally{await ctx.close();}
 }
 
+async function countStatus() {
+  const env=await open(320,{holdFirstDiscussion:true});
+  const {page,ctx}=env;
+  try {
+    await feed(page).getByRole('button',{name:'View 1 comment',exact:true}).first().click();
+    await page.getByRole('link',{name:'Loading comments…',exact:true}).waitFor();
+    assert.equal(await page.getByRole('link',{name:'View 0 comments',exact:true}).count(),0);
+    env.setDiscussionOffline(true);
+    env.releaseDiscussion();
+    await page.getByRole('link',{name:'Comments unavailable',exact:true}).waitFor({timeout:15_000});
+    assert.equal(await page.getByRole('link',{name:'View 0 comments',exact:true}).count(),0);
+    env.setDiscussionOffline(false);
+    await page.getByRole('button',{name:'Retry',exact:true}).click();
+    await page.getByRole('link',{name:'View 2 comments',exact:true}).waitFor();
+    await page.getByRole('button',{name:'#art-history',exact:true}).click();
+    await page.waitForURL('**/shorts');
+    await feedText(page,fixtureTitle).waitFor();
+    assert.equal(await feed(page).locator('article').count(),1);
+    assert.ok(await page.evaluate(()=>window.scrollY)<10,'Clicking a hashtag should show the filtered feed from the top');
+    await noOverflow(page);
+    await clean(env);
+    console.log('320px: loading, unavailable and known comment totals stay distinct; retry updates the badge; a detail hashtag opens the filtered feed.');
+  } finally {
+    env.releaseDiscussion();
+    await ctx.close();
+  }
+}
+
 async function portugueseDark(){
-  const env=await open(320,{locale:'pt',theme:'dark'});
+  const zero=snap('count-zero','No comments fixture');
+  const multiple=snap('count-many','Twelve comments fixture',{children:12});
+  const env=await open(320,{locale:'pt',theme:'dark',
+    catalog:()=>[container(1,3)], contents:()=>[tweet,zero,multiple],
+  });
   try{
     await feedText(env.page,fixtureTitle).waitFor();
     assert.equal(await env.page.locator('html').evaluate(root=>root.classList.contains('dark')),true);
@@ -291,9 +331,26 @@ async function portugueseDark(){
       assert.ok(box&&box.x>=0&&box.x+box.width<=321,label+' clipped at 320px');
     }
     await noOverflow(env.page);
+    if(!process.env.BASELINE) {
+      for(const [item,label] of [[zero,'0 comentários'],[tweet,'1 comentário'],[multiple,'12 comentários']]){
+        const card=env.page.locator('#snap-'+item.author+'-'+item.permlink);
+        const action=card.getByRole('button',{name:'Ver '+label,exact:true});
+        const pill=action.locator('.snap-comment-count');
+        await pill.waitFor();
+        assert.equal((await pill.textContent()).replace(/\s+/g,' ').trim(),label);
+        const cardBox=await card.boundingBox();
+        const pillBox=await pill.boundingBox();
+        const rowBounds=await card.locator('.shorts-action-row').evaluate(row=>{
+          const rects=[...row.children].map(el=>el.getBoundingClientRect());
+          return Math.max(...rects.map(rect=>rect.top))-Math.min(...rects.map(rect=>rect.top));
+        });
+        assert.ok(pillBox&&cardBox&&pillBox.x>=cardBox.x&&pillBox.x+pillBox.width<=cardBox.x+cardBox.width, label+' count pill clipped');
+        assert.ok(rowBounds<=14,label+' actions wrap at 320px');
+      }
+    }
     await screenshot(env.page,'shorts-320-pt-dark');
     await clean(env);
-    console.log('320px: Portuguese dark theme, all four tabs fit and remain accessible.');
+    console.log('320px: Portuguese dark theme, all tabs and visible 0/1/12 comment counts fit.');
   }finally{await env.ctx.close();}
 }
 
@@ -353,4 +410,5 @@ try{
   await deepLinkAndScroll();
   await pagination();
   await portugueseDark();
+  if(!process.env.BASELINE)await countStatus();
 }finally{await browser.close();}

@@ -18,13 +18,17 @@ import {
   Star
 } from 'lucide-react';
 import {
-  processShortsTags,
-  isSpamOrNoiseTag,
+  buildShortsTagCatalog,
+  filterShortsTagCatalog,
+  normalizeShortsTag,
+  SHORTS_TAG_PAGE_SIZE,
   SHORTS_TOPIC_CATEGORIES,
   ShortsTopicCategory,
   getFavoriteTags,
   saveFavoriteTags
 } from '../utils/shortsNoiseFilter';
+import { lockShortsPanelScroll } from '../utils/shortsPanelScroll';
+import { useI18n } from '../i18n/I18nContext';
 
 interface MobileShortsTagsModalProps {
   isOpen: boolean;
@@ -53,7 +57,9 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
   favoriteTags: propFavoriteTags,
   onToggleFavorite: propOnToggleFavorite
 }) => {
+  const { t } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(SHORTS_TAG_PAGE_SIZE);
   const [activeCategory, setActiveCategory] = useState<ShortsTopicCategory>('all');
   const [noiseFilterActive, setNoiseFilterActive] = useState<boolean>(() => {
     try {
@@ -83,9 +89,11 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
   };
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   // Persist noise filter preference
   const toggleNoiseFilter = () => {
+    setVisibleLimit(SHORTS_TAG_PAGE_SIZE);
     setNoiseFilterActive((prev) => {
       const next = !prev;
       try {
@@ -95,37 +103,49 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
     });
   };
 
-  // Close on Escape & focus input on open
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-      setTimeout(() => searchInputRef.current?.focus(), 120);
-    } else {
-      document.body.style.overflow = '';
+    if (!isOpen) {
       setSearchQuery('');
       setActiveCategory('all');
+      setVisibleLimit(SHORTS_TAG_PAGE_SIZE);
+      return;
     }
-    return () => {
-      document.body.style.overflow = '';
-    };
+    const release = lockShortsPanelScroll();
+    // Avoid forcing the soft keyboard open on touch devices.
+    const focusTarget = window.matchMedia('(pointer: fine)').matches
+      ? searchInputRef.current
+      : closeButtonRef.current;
+    focusTarget?.focus({ preventScroll: true });
+    return release;
   }, [isOpen]);
 
-  // Compute processed clean tags vs detected spam count
-  const { cleanTags, spamTagsCount } = useMemo(() => {
-    return processShortsTags(hashtags, {
-      hideSpam: noiseFilterActive,
-      searchQuery,
-      blockedWords,
-      category: activeCategory,
-      favoriteTags
-    });
-  }, [hashtags, noiseFilterActive, searchQuery, blockedWords, activeCategory, favoriteTags]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
+  const catalog = useMemo(() => isOpen
+    ? buildShortsTagCatalog(hashtags, blockedWords, favoriteTags)
+    : null, [isOpen, hashtags, blockedWords, favoriteTags]);
+  const selection = useMemo(() => catalog
+    ? filterShortsTagCatalog(catalog, { hideSpam: noiseFilterActive, searchQuery, category: activeCategory })
+    : null, [catalog, noiseFilterActive, searchQuery, activeCategory]);
+  const blockedTags = useMemo(() => new Set(blockedWords.map(normalizeShortsTag)), [blockedWords]);
 
-  const normalizedCurrentTag = selectedTag.toLowerCase().replace(/^#/, '');
-  const cleanSearchQuery = searchQuery.trim().toLowerCase().replace(/^#/, '');
-  const hasExactSearchMatch = cleanTags.some((t) => t.tag === cleanSearchQuery);
+  if (!isOpen || !selection) return null;
+
+  const { cleanTags, spamTagsCount } = selection;
+  const normalizedCurrentTag = normalizeShortsTag(selectedTag);
+  const cleanSearchQuery = normalizeShortsTag(searchQuery);
+  const hasExactSearchMatch = cleanTags.some((tag) => tag.tag === cleanSearchQuery);
+  const updateSearch = (value: string) => {
+    setSearchQuery(value);
+    setVisibleLimit(SHORTS_TAG_PAGE_SIZE);
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center items-center animate-in fade-in duration-150">
@@ -138,6 +158,9 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
       {/* Sheet Container: Space-optimized for mobile height */}
       <div
         className="relative w-full sm:max-w-md bg-white dark:bg-slate-900 rounded-t-[24px] sm:rounded-[24px] border border-slate-200/80 dark:border-slate-800 shadow-2xl z-10 flex flex-col h-[88vh] sm:h-[82vh] max-h-[88vh] overflow-hidden animate-in slide-in-from-bottom-4 duration-200"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="shorts-tags-title"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile Pull Indicator */}
@@ -151,7 +174,7 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
             <div className="w-6 h-6 rounded-lg bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400 flex items-center justify-center flex-shrink-0">
               <Hash className="w-3.5 h-3.5 stroke-[2.5]" />
             </div>
-            <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate leading-none">
+            <h3 id="shorts-tags-title" className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate leading-none">
               Shorts Tags
             </h3>
             <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 flex-shrink-0">
@@ -178,6 +201,7 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
             {/* Close Button */}
             <button
               type="button"
+              ref={closeButtonRef}
               onClick={onClose}
               className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
               title="Close"
@@ -215,15 +239,16 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
               <input
                 ref={searchInputRef}
                 type="text"
-                placeholder="Search tag..."
+                placeholder={t('shorts.searchTags')}
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => updateSearch(e.target.value)}
+                aria-label={t('shorts.searchTags')}
                 className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder-slate-400 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-500 transition"
               />
               {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
+                  onClick={() => updateSearch('')}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 font-bold p-0.5 cursor-pointer"
                 >
                   &times;
@@ -246,7 +271,10 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
                 <button
                   key={cat.id}
                   type="button"
-                  onClick={() => setActiveCategory(cat.id)}
+                  onClick={() => {
+                    setActiveCategory(cat.id);
+                    setVisibleLimit(SHORTS_TAG_PAGE_SIZE);
+                  }}
                   className={`flex-shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold transition cursor-pointer select-none ${
                     isCatActive
                       ? 'bg-blue-600 text-white shadow-2xs'
@@ -298,7 +326,7 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
               <p>
                 {activeCategory === 'favorites'
                   ? 'No pinned tags yet. Tap the star icon on any tag to pin it for quick access!'
-                  : 'No matching tags found.'}
+                  : t('shorts.noMatchingTags')}
               </p>
               {noiseFilterActive && spamTagsCount > 0 && activeCategory !== 'favorites' && (
                 <button
@@ -312,22 +340,14 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-1.5">
-              {cleanTags.map(({ tag, isSpam, isFavorite }) => {
-                const isSelected = normalizedCurrentTag === tag.toLowerCase();
-                const formattedTag = `#${tag}`;
-                const isBlocked = blockedWords.some((w) => {
-                  const cw = w.toLowerCase().trim();
-                  return cw === tag || cw === formattedTag;
-                });
+              {cleanTags.slice(0, visibleLimit).map(({ tag, isSpam, isFavorite }) => {
+                const isSelected = normalizedCurrentTag === tag;
+                const isBlocked = blockedTags.has(tag);
 
                 return (
                   <div
                     key={tag}
-                    onClick={() => {
-                      onSelectTag(isSelected ? '' : tag);
-                      onClose();
-                    }}
-                    className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-xl border text-xs transition cursor-pointer select-none ${
+                    className={`group relative flex items-center justify-between pe-2.5 rounded-xl border text-xs transition select-none ${
                       isSelected
                         ? 'bg-blue-600 border-blue-600 text-white shadow-2xs font-bold'
                         : isBlocked
@@ -340,7 +360,15 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
                     }`}
                   >
                     {/* Tag Name & Hash/Star */}
-                    <div className="flex items-center gap-1 min-w-0 flex-1 mr-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectTag(isSelected ? '' : tag);
+                        onClose();
+                      }}
+                      aria-pressed={isSelected}
+                      className="flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-start focus-visible:outline-2 focus-visible:outline-violet-500"
+                    >
                       {isFavorite ? (
                         <Star className={`w-3 h-3 flex-shrink-0 ${isSelected ? 'fill-white text-white' : 'fill-amber-400 text-amber-500'}`} />
                       ) : (
@@ -349,7 +377,7 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
                       <span className="truncate font-semibold text-xs leading-none">
                         {tag}
                       </span>
-                    </div>
+                    </button>
 
                     {/* Star / Pin Button */}
                     <div className="flex items-center gap-1 flex-shrink-0">
@@ -364,6 +392,8 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
                             ? 'text-amber-500 hover:text-amber-600'
                             : 'text-slate-300 dark:text-slate-600 hover:text-amber-500'
                         }`}
+                        aria-pressed={isFavorite}
+                        aria-label={t('shorts.pinTag', { tag })}
                         title={isFavorite ? 'Unpin tag' : 'Pin tag to favorites'}
                       >
                         <Star
@@ -387,6 +417,15 @@ export const MobileShortsTagsModal: React.FC<MobileShortsTagsModalProps> = ({
                 );
               })}
             </div>
+          )}
+          {visibleLimit < cleanTags.length && (
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((limit) => limit + SHORTS_TAG_PAGE_SIZE)}
+              className="mx-auto mt-2 block rounded-lg px-3 py-2 text-xs font-semibold text-blue-700 hover:underline dark:text-blue-300"
+            >
+              {t('shorts.showMoreTags')}
+            </button>
           )}
         </div>
 

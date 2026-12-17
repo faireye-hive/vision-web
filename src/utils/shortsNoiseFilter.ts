@@ -121,15 +121,23 @@ export const DEFAULT_SPAM_NOISE_TAGS = new Set([
 'dailyreport',
 ]);
 
-/**
- * Checks whether a tag is considered spam or noise based on heuristic criteria
- */
-export function isSpamOrNoiseTag(
-  tag: string,
-  blockedWords: string[] = []
-): { isSpam: boolean; reason?: string } {
-  const clean = tag.toLowerCase().trim().replace(/^#/, '');
+export function normalizeShortsTag(value: string): string {
+  return value.trim().toLowerCase().normalize('NFC').replace(/^#/, '');
+}
 
+// Both rendering and filtering use the same token, including an internal hyphen.
+export function createShortsHashtagPattern(): RegExp {
+  return /(^|[\s([{"'“‘>,.;:!?])#([\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*(?:-[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*)*)/gu;
+}
+
+export const SHORTS_TAG_PAGE_SIZE = 60;
+
+/** Checks whether a tag is considered spam or noise based on heuristic criteria. */
+export function isSpamOrNoiseTag(tag: string, blockedWords: string[] = []): { isSpam: boolean; reason?: string } {
+  return classifyTag(normalizeShortsTag(tag), new Set(blockedWords.map(normalizeShortsTag)));
+}
+
+function classifyTag(clean: string, blockedTags: ReadonlySet<string>): { isSpam: boolean; reason?: string } {
   if (!clean || clean.length < 2) {
     return { isSpam: true, reason: 'Too short' };
   }
@@ -150,26 +158,20 @@ export function isSpamOrNoiseTag(
   }
 
   // User's active blocked words/tags
-  const formattedWithHash = `#${clean}`;
-  const isUserBlocked = blockedWords.some((w) => {
-    const cw = w.toLowerCase().trim();
-    return cw === clean || cw === formattedWithHash;
-  });
-
-  if (isUserBlocked) {
+  if (blockedTags.has(clean)) {
     return { isSpam: true, reason: 'Blocked by your noise filter' };
   }
 
   return { isSpam: false };
 }
 
-/**
- * Categorizes a tag into one of the topic categories
- */
+const BASELINE_CATEGORIES = new Map(POPULAR_SHORTS_BASELINE_TAGS.map(({ tag, category }) => [tag, category]));
+
+/** Categorizes a tag into one of the topic categories. */
 export function categorizeTag(tag: string): string {
   const clean = tag.toLowerCase().replace(/^#/, '');
-  const baseline = POPULAR_SHORTS_BASELINE_TAGS.find((b) => b.tag === clean);
-  if (baseline) return baseline.category;
+  const baseline = BASELINE_CATEGORIES.get(clean);
+  if (baseline) return baseline;
 
   if (['photography', 'art', 'photo', 'streetphotography', 'monochrome', 'design', 'drawing', 'illustration', 'music', 'sound'].some((k) => clean.includes(k))) {
     return 'art';
@@ -202,7 +204,7 @@ export function mergeWithBaselineTags(
 
   // Overlay live extracted tags (taking real live count or adding to baseline)
   for (const item of extractedTags) {
-    const clean = item.tag.toLowerCase().replace(/^#/, '');
+    const clean = normalizeShortsTag(item.tag);
     if (!clean) continue;
     const existing = countMap.get(clean) || 0;
     countMap.set(clean, Math.max(existing, item.count));
@@ -213,80 +215,64 @@ export function mergeWithBaselineTags(
     .sort((a, b) => b.count - a.count);
 }
 
-/**
- * Filters and sorts hashtags, optionally separating or removing spam tags
- */
-export function processShortsTags(
-  tags: { tag: string; count: number }[],
-  options: {
-    hideSpam?: boolean;
-    searchQuery?: string;
-    blockedWords?: string[];
-    category?: ShortsTopicCategory;
-    favoriteTags?: string[];
-  } = {}
-): {
-  cleanTags: { tag: string; count: number; isSpam: boolean; category: string; isFavorite: boolean }[];
-  spamTagsCount: number;
-} {
-  const {
-    hideSpam = true,
-    searchQuery = '',
-    blockedWords = [],
-    category = 'all',
-    favoriteTags = []
-  } = options;
-  const query = searchQuery.trim().toLowerCase().replace(/^#/, '');
-  const favSet = new Set(favoriteTags.map((t) => t.toLowerCase().replace(/^#/, '')));
-
-  // Merge with baseline tags if list is sparse
-  const mergedTags = tags.length < 5 ? mergeWithBaselineTags(tags) : tags;
-
-  let spamTagsCount = 0;
-  const processed: { tag: string; count: number; isSpam: boolean; category: string; isFavorite: boolean }[] = [];
-
-  for (const item of mergedTags) {
-    const cleanTag = item.tag.toLowerCase().replace(/^#/, '');
-    const { isSpam } = isSpamOrNoiseTag(cleanTag, blockedWords);
-    const tagCat = categorizeTag(cleanTag);
-    const isFavorite = favSet.has(cleanTag);
-
-    if (isSpam) {
-      spamTagsCount++;
-      if (hideSpam && category !== 'noise') {
-        continue;
-      }
-    }
-
-    if (category === 'noise') {
-      if (!isSpam) continue;
-    } else if (category === 'favorites') {
-      if (!isFavorite) continue;
-    } else if (category !== 'all' && tagCat !== category) {
-      continue;
-    }
-
-    if (query && !cleanTag.includes(query)) {
-      continue;
-    }
-
-    processed.push({
-      tag: cleanTag,
-      count: item.count,
-      isSpam,
-      category: tagCat,
-      isFavorite
-    });
-  }
-
-  // Sort: favorites first if category is 'all' and no active query, otherwise by count descending
-  processed.sort((a, b) => {
-    if (category === 'all' && !query && a.isFavorite !== b.isFavorite) {
-      return a.isFavorite ? -1 : 1;
-    }
-    return b.count - a.count;
-  });
-
-  return { cleanTags: processed, spamTagsCount };
+export interface ShortsTag {
+  tag: string;
+  count: number;
+  isSpam: boolean;
+  category: string;
+  isFavorite: boolean;
 }
 
+export interface ShortsTagCatalog {
+  ranked: ShortsTag[];
+  pinnedFirst: ShortsTag[];
+  spamTagsCount: number;
+}
+
+/** Classify and rank once; typing only scans normalized strings and renders a page. */
+export function buildShortsTagCatalog(
+  tags: { tag: string; count: number }[],
+  blockedWords: string[] = [],
+  favoriteTags: string[] = []
+): ShortsTagCatalog {
+  const blocked = new Set(blockedWords.map(normalizeShortsTag));
+  const favorites = new Set(favoriteTags.map(normalizeShortsTag));
+  const merged = tags.length < 5 ? mergeWithBaselineTags(tags) : tags;
+  const ranked: ShortsTag[] = [];
+  let spamTagsCount = 0;
+  for (const item of merged) {
+    const tag = normalizeShortsTag(item.tag);
+    const { isSpam } = classifyTag(tag, blocked);
+    if (isSpam) spamTagsCount++;
+    ranked.push({ tag, count: item.count, isSpam, category: categorizeTag(tag), isFavorite: favorites.has(tag) });
+  }
+  ranked.sort((a, b) => b.count - a.count);
+  const pinnedFirst = [...ranked.filter((tag) => tag.isFavorite), ...ranked.filter((tag) => !tag.isFavorite)];
+  return { ranked, pinnedFirst, spamTagsCount };
+}
+
+interface ShortsTagSelection {
+  hideSpam?: boolean;
+  searchQuery?: string;
+  category?: ShortsTopicCategory;
+}
+
+export function filterShortsTagCatalog(catalog: ShortsTagCatalog, options: ShortsTagSelection = {}) {
+  const { hideSpam = true, searchQuery = '', category = 'all' } = options;
+  const query = normalizeShortsTag(searchQuery);
+  const list = category === 'all' && !query ? catalog.pinnedFirst : catalog.ranked;
+  const cleanTags = list.filter((item) => {
+    if (category === 'noise' ? !item.isSpam : hideSpam && item.isSpam) return false;
+    if (category === 'favorites' && !item.isFavorite) return false;
+    if (category !== 'all' && category !== 'noise' && category !== 'favorites' && category !== item.category) return false;
+    return !query || item.tag.includes(query);
+  });
+  return { cleanTags, spamTagsCount: catalog.spamTagsCount };
+}
+
+export function processShortsTags(
+  tags: { tag: string; count: number }[],
+  options: ShortsTagSelection & { blockedWords?: string[]; favoriteTags?: string[] } = {}
+) {
+  return filterShortsTagCatalog(buildShortsTagCatalog(tags, options.blockedWords, options.favoriteTags), options);
+}

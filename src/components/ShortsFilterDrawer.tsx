@@ -14,11 +14,12 @@ import {
   ChevronRight,
   TrendingUp,
   AlertTriangle,
-  ShieldCheck,
   Search
 } from 'lucide-react';
 import { getHiveAvatarUrl } from '../services/hiveApi';
-import { processShortsTags } from '../utils/shortsNoiseFilter';
+import { normalizeShortsTag, SHORTS_TAG_PAGE_SIZE } from '../utils/shortsNoiseFilter';
+import { lockShortsPanelScroll } from '../utils/shortsPanelScroll';
+import { useI18n } from '../i18n/I18nContext';
 
 interface ShortsFilterDrawerProps {
   isOpen: boolean;
@@ -74,19 +75,20 @@ export const ShortsFilterDrawer: React.FC<ShortsFilterDrawerProps> = ({
   onSelectTag,
   hiddenCount = 0
 }) => {
+  const { t } = useI18n();
   const [wordInput, setWordInput] = useState('');
   const [authorInput, setAuthorInput] = useState('');
   const [tagSearchQuery, setTagSearchQuery] = useState('');
-  const [hideSpamTags, setHideSpamTags] = useState(true);
+  const [tagLimit, setTagLimit] = useState(SHORTS_TAG_PAGE_SIZE);
   const [activeTab, setActiveTab] = useState<'hashtags' | 'words' | 'authors'>('hashtags');
 
-  const { cleanTags, spamTagsCount } = useMemo(() => {
-    return processShortsTags(hashtags, {
-      hideSpam: hideSpamTags,
-      searchQuery: tagSearchQuery,
-      blockedWords
-    });
-  }, [hashtags, hideSpamTags, tagSearchQuery, blockedWords]);
+  const matchingTags = useMemo(() => {
+    if (!isOpen || activeTab !== 'hashtags') return [];
+    const query = normalizeShortsTag(tagSearchQuery);
+    return query ? hashtags.filter(({ tag }) => tag.includes(query)) : hashtags;
+  }, [isOpen, activeTab, hashtags, tagSearchQuery]);
+  const blockedTags = useMemo(() => new Set(blockedWords.map(normalizeShortsTag)), [blockedWords]);
+  const normalizedSelectedTag = normalizeShortsTag(selectedTag);
 
   // Swipe-to-dismiss gesture handling
   const touchStartXRef = useRef<number>(0);
@@ -95,8 +97,9 @@ export const ShortsFilterDrawer: React.FC<ShortsFilterDrawerProps> = ({
 
   // Close on Escape
   useEffect(() => {
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
+      if (e.key === 'Escape') {
         onClose();
       }
     };
@@ -104,16 +107,10 @@ export const ShortsFilterDrawer: React.FC<ShortsFilterDrawerProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Lock body scroll when open on mobile
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => {
-      document.body.style.overflow = '';
-    };
+    if (isOpen) return lockShortsPanelScroll();
+    setTagSearchQuery('');
+    setTagLimit(SHORTS_TAG_PAGE_SIZE);
   }, [isOpen]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -297,19 +294,32 @@ export const ShortsFilterDrawer: React.FC<ShortsFilterDrawerProps> = ({
                   </p>
                 </div>
 
-                {hashtags.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-slate-400 dark:text-slate-500">
-                    No hashtags detected in recent snaps yet.
+                {hashtags.length > 0 && (
+                  <label className="flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-slate-500 focus-within:ring-2 focus-within:ring-violet-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    <Search className="size-4 shrink-0" aria-hidden="true" />
+                    <input
+                      type="search"
+                      aria-label={t('shorts.searchTags')}
+                      placeholder={t('shorts.searchTags')}
+                      value={tagSearchQuery}
+                      onChange={(event) => {
+                        setTagSearchQuery(event.target.value);
+                        setTagLimit(SHORTS_TAG_PAGE_SIZE);
+                      }}
+                      className="min-w-0 flex-1 bg-transparent text-sm text-slate-900 outline-none dark:text-white"
+                    />
+                  </label>
+                )}
+                {matchingTags.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {hashtags.length ? t('shorts.noMatchingTags') : 'No hashtags detected in recent snaps yet.'}
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    {hashtags.map(({ tag }) => {
-                      const formattedTag = `#${tag.toLowerCase()}`;
-                      const isBlocked = blockedWords.some((w) => {
-                        const cleanW = w.toLowerCase();
-                        return cleanW === formattedTag || cleanW === tag.toLowerCase();
-                      });
-                      const isSelected = selectedTag.toLowerCase().replace(/^#/, '') === tag.toLowerCase();
+                    {matchingTags.slice(0, tagLimit).map(({ tag }) => {
+                      const formattedTag = `#${tag}`;
+                      const isBlocked = blockedTags.has(tag);
+                      const isSelected = normalizedSelectedTag === tag;
 
                       return (
                         <div
@@ -368,6 +378,15 @@ export const ShortsFilterDrawer: React.FC<ShortsFilterDrawerProps> = ({
                         </div>
                       );
                     })}
+                    {tagLimit < matchingTags.length && (
+                      <button
+                        type="button"
+                        onClick={() => setTagLimit((limit) => limit + SHORTS_TAG_PAGE_SIZE)}
+                        className="mx-auto block rounded-lg px-3 py-2 text-xs font-semibold text-blue-700 hover:underline dark:text-blue-300"
+                      >
+                        {t('shorts.showMoreTags')}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
