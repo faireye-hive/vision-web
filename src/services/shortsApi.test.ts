@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiCache } from './apiCache';
 import { getAccountPosts, getDiscussion, hiveRpcCall, type HivePost } from './hiveApi';
-import { getPeakSnapsContainers, loadRepliesToAccount, MAX_CONTAINER_AGE_MS } from './shortsApi';
+import { getContainerSnaps, getPeakSnapsContainers, loadRepliesToAccount, MAX_CONTAINER_AGE_MS } from './shortsApi';
 
 vi.mock('./hiveApi', () => ({
   getAccountPosts: vi.fn(),
   getDiscussion: vi.fn(),
   getMutedAccounts: vi.fn(async () => []),
+  getActiveNode: () => 'https://rpc.example',
   hiveRpcCall: vi.fn(),
   NON_POST_PERMLINKS: new Set(),
 }));
@@ -47,7 +48,7 @@ describe('Shorts pagination', () => {
     const container = { permlink: 'snap-container-test', created: new Date().toISOString() };
     vi.mocked(hiveRpcCall).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([container]);
     await expect(getPeakSnapsContainers()).rejects.toThrow('offline');
-    await expect(getPeakSnapsContainers()).resolves.toMatchObject([container]);
+    await expect(getPeakSnapsContainers()).resolves.toMatchObject({ containers: [container], nextCursor: null });
     expect(hiveRpcCall).toHaveBeenCalledTimes(2);
   });
 
@@ -57,7 +58,25 @@ describe('Shorts pagination', () => {
       created: new Date(Date.now() - MAX_CONTAINER_AGE_MS - 1000).toISOString(),
     };
     vi.mocked(hiveRpcCall).mockResolvedValueOnce([container]).mockResolvedValueOnce([container]);
-    await expect(getPeakSnapsContainers()).resolves.toMatchObject([container]);
-    await expect(getPeakSnapsContainers(10, 'peak.snaps', 'snap-container-last')).resolves.toEqual([]);
+    await expect(getPeakSnapsContainers()).resolves.toMatchObject({ containers: [container], nextCursor: null });
+    await expect(getPeakSnapsContainers(10, { author: 'peak.snaps', permlink: 'snap-container-last' }))
+      .resolves.toEqual({ containers: [], nextCursor: null });
+  });
+
+  it('advances the catalog using the unfiltered account-post cursor', async () => {
+    const a = { author: 'peak.snaps', permlink: 'snap-container-first', created: new Date().toISOString() };
+    const nonContainer = { ...a, permlink: 'ordinary-post' };
+    vi.mocked(hiveRpcCall).mockResolvedValueOnce([a, nonContainer]);
+    await expect(getPeakSnapsContainers(2)).resolves.toEqual({
+      containers: [expect.objectContaining(a)],
+      nextCursor: { author: nonContainer.author, permlink: nonContainer.permlink },
+    });
+  });
+
+  it('refreshes a previously empty cached container when it reports a reply', async () => {
+    vi.mocked(hiveRpcCall).mockResolvedValueOnce([]).mockResolvedValueOnce([{ author: 'writer', permlink: 'first-reply', depth: 1 }]);
+    await expect(getContainerSnaps('snap-container-first')).resolves.toMatchObject({ snaps: [] });
+    await expect(getContainerSnaps('snap-container-first', false, '', 1))
+      .resolves.toMatchObject({ snaps: [{ author: 'writer', permlink: 'first-reply' }] });
   });
 });

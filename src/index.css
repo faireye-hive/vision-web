@@ -10,6 +10,24 @@ html {
   font-family: var(--reading-font-family, 'Google Sans Flex', 'Helvetica', 'Source Serif Pro', 'Arial', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
 }
 
+/* Keep the profile mounted (including its scroll position) behind its reader.
+   Only the reader is user-scrollable while the overlay is open. */
+html:has(#profile-post-reader) {
+  overflow-y: hidden;
+  overscroll-behavior-y: none;
+}
+
+#profile-post-reader {
+  --mobile-bottom-nav-clearance: env(safe-area-inset-bottom, 0px);
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (width < 48rem) {
+  html:has(#profile-post-reader) #app-navbar {
+    visibility: hidden;
+  }
+}
+
 @layer base {
   body {
     background-color: var(--ambient-bg, #f7f8fa);

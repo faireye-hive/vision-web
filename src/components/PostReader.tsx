@@ -139,6 +139,7 @@ interface PostReaderProps {
   onHighlightsChange?: (postKey: string, highlights: PostTextHighlight[]) => void;
   onSelectPost?: (post: HivePost) => void;
   profileAppearance?: ProfileReaderAppearance | null;
+  scrollContainer?: React.RefObject<HTMLElement | null>;
 }
 
 export interface PostTextHighlight {
@@ -229,7 +230,10 @@ export const PostReader: React.FC<PostReaderProps> = (props) => (
 );
 
 function ResolvedPostReader(props: PostReaderProps) {
-  const { post, currentUser, onClose } = props;
+  const { post, currentUser, onClose, scrollContainer } = props;
+  useEffect(() => {
+    (scrollContainer?.current ?? window).scrollTo({ top: 0, behavior: 'instant' });
+  }, [scrollContainer]);
   // Full post resolution (guarantees complete body if opened from truncated sources like Similar Stories)
   const [fullPost, setFullPost] = useState<HivePost | null>(null);
   const [loadingFullBody, setLoadingFullBody] = useState<boolean>(false);
@@ -347,6 +351,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
   onHighlightsChange,
   onSelectPost,
   profileAppearance,
+  scrollContainer,
   fullPost,
   currentPost,
   isBodyLoading,
@@ -364,6 +369,8 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
   // Floating back/top navigation & reading progress
   const [scrolledDown, setScrolledDown] = useState(false);
   const [readingProgress, setReadingProgress] = useState(0);
+  const articleRef = useRef<HTMLElement>(null);
+  const commentsRef = useRef<HTMLElement>(null);
 
   // Interactive Keychain states
   const [hasVoted, setHasVoted] = useState(false);
@@ -993,21 +1000,17 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
     onCloseRef.current = onClose;
   }, [onClose]);
 
-  useEffect(() => {
-  window.scrollTo({ top: 0, behavior: 'auto' });
-}, [post.author, post.permlink]);
-
-  // Handle Escape key to close post reader
+  // Nested dialogs and the image gallery own their Escape key.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (pendingExternalLink) setPendingExternalLink(null);
-        else onCloseRef.current();
-      }
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (pendingExternalLink) setPendingExternalLink(null);
+      else if (!quoteReplyOpen && !quoteDraftReviewOpen && galleryIndex === null
+        && !document.querySelector('dialog[open], [aria-modal="true"]')) onCloseRef.current();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [pendingExternalLink]);
+  }, [pendingExternalLink, quoteReplyOpen, quoteDraftReviewOpen, galleryIndex]);
 
 
 
@@ -1171,22 +1174,30 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
     }
   }, [headings, onHeadingsExtracted]);
 
-  // Track window scroll for floating back/top bar and reading progress
+  // The fixed profile reader has its own scrollport; other posts use the page.
   useEffect(() => {
+    const container = scrollContainer?.current;
+    const scrollport = container ?? window;
     const handleScroll = () => {
-      const scrollY = window.scrollY;
-      setScrolledDown(scrollY > 240);
-
-      const docHeight = document.documentElement.scrollHeight - window.innerHeight;
-      if (docHeight > 0) {
-        const progress = Math.min(100, Math.max(0, Math.round((scrollY / docHeight) * 100)));
-        setReadingProgress(progress);
-      }
+      const top = container?.scrollTop ?? window.scrollY;
+      const max = container ? container.scrollHeight - container.clientHeight
+        : document.documentElement.scrollHeight - window.innerHeight;
+      setScrolledDown(top > 240);
+      setReadingProgress(max > 0 ? Math.min(100, Math.max(0, Math.round((top / max) * 100))) : 0);
     };
 
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
+    handleScroll();
+    scrollport.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', handleScroll);
+    const observer = new ResizeObserver(handleScroll);
+    if (articleRef.current) observer.observe(articleRef.current);
+    if (container) observer.observe(container);
+    return () => {
+      scrollport.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleScroll);
+      observer.disconnect();
+    };
+  }, [scrollContainer]);
 
   // Comment context state
   const isComment = Boolean(post.parent_author && post.parent_author.length > 0) || (post.depth !== undefined && post.depth > 0);
@@ -1408,12 +1419,21 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
   }, [currentUser?.username, post.active_votes]);
 
   const scrollToComments = () => {
-    const el = document.getElementById('comments-section');
-    if (el) {
-      const yOffset = -75;
-      const y = el.getBoundingClientRect().top + window.pageYOffset + yOffset;
-      window.scrollTo({ top: y, behavior: 'smooth' });
+    const el = commentsRef.current;
+    if (!el) return;
+    const container = scrollContainer?.current;
+    const top = el.getBoundingClientRect().top;
+    if (container) {
+      container.scrollTo({ top: container.scrollTop + top - container.getBoundingClientRect().top - 12, behavior: 'smooth' });
+    } else {
+      window.scrollTo({ top: top + window.scrollY - 75, behavior: 'smooth' });
     }
+  };
+
+  const selectPostTag = (tag: string) => {
+    onSelectTag(tag);
+    // The profile overlay's caller already navigates away from the reader.
+    if (!scrollContainer) onClose();
   };
 
   const avatarUrl = getHiveAvatarUrl(post.author, 'medium');
@@ -1625,6 +1645,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
   return (
     <article
       id="in-place-post-reader"
+      ref={articleRef}
       data-profile-theme={profileAppearance?.themeId}
       className={`bg-white dark:bg-slate-900 ${profileAppearance ? 'rounded-3xl shadow-lg border' : 'rounded-none sm:rounded-3xl shadow-[0_2px_12px_rgba(0,0,0,0.03)] dark:shadow-none border-0 sm:border'} border-gray-100/70 dark:border-slate-800 flex flex-col w-full animate-in fade-in duration-200 relative`}
       style={profileAppearance ? {
@@ -1635,7 +1656,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
     >
       {/* Top Reading Progress Line */}
       <div
-        className={`h-1 sticky top-0 md:top-16 z-30 transition-all duration-150 ${profileAppearance ? '' : 'bg-gradient-to-r from-blue-500 to-indigo-600'}`}
+        className={`h-1 sticky top-0 z-30 transition-all duration-150 ${scrollContainer ? '' : 'md:top-16'} ${profileAppearance ? '' : 'bg-gradient-to-r from-blue-500 to-indigo-600'}`}
         style={{
           width: `${readingProgress}%`,
           background: profileAppearance?.accentColor
@@ -1664,7 +1685,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
               {!isComment && <div className="flex flex-wrap items-center gap-1.5">
                 <CommunityLink
                   name={post.community || post.category || 'blog'}
-                  onSelectTag={(tag) => { onSelectTag(tag); onClose(); }}
+                  onSelectTag={selectPostTag}
                   className="inline-flex min-h-7 max-w-[150px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-xs font-semibold text-blue-700 shadow-sm transition duration-150 hover:-translate-y-px hover:border-blue-300 hover:bg-blue-100 hover:shadow dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-300 dark:hover:border-blue-800 dark:hover:bg-blue-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-900"
                   style={profileAppearance?.accentColor ? { borderColor: `${profileAppearance.accentColor}45`, color: profileAppearance.accentColor } : undefined}
                   title={`View #${primaryTagOrCommunity}`}
@@ -1676,7 +1697,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
                   <button
                     key={tag}
                     type="button"
-                    onClick={() => { onSelectTag(tag); onClose(); }}
+                    onClick={() => selectPostTag(tag)}
                     className="inline-flex min-h-7 max-w-[120px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1 text-xs font-medium text-slate-600 shadow-sm transition duration-150 hover:-translate-y-px hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 hover:shadow dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300 dark:hover:border-blue-800 dark:hover:bg-blue-950/40 dark:hover:text-blue-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-900"
                     title={`View #${tag}`}
                   >
@@ -1825,7 +1846,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
                 {(post.community_title || post.community) && (
                   <CommunityLink
                     name={post.community || post.category}
-                    onSelectTag={(tag) => { onSelectTag(tag); onClose(); }}
+                    onSelectTag={selectPostTag}
                     className="inline-flex min-w-0 max-w-full items-center gap-1 font-medium text-blue-700 hover:text-blue-800 sm:max-w-[130px] dark:text-blue-300 dark:hover:text-blue-200"
                     title="View Community"
                   >
@@ -2128,7 +2149,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
         </div>
 
         {/* ================= DISCUSSION & COMMENTS ================= */}
-        <section id="comments-section" className="pt-6 border-t border-gray-100 dark:border-slate-800 space-y-4">
+        <section id="comments-section" ref={commentsRef} className="pt-6 border-t border-gray-100 dark:border-slate-800 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
               <MessageSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -2352,7 +2373,6 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
                   <div
                     key={`${relPost.author}/${relPost.permlink}`}
                     onClick={() => {
-                      window.scrollTo({ top: 0, behavior: 'instant' });
                       if (onSelectPost) {
                         onSelectPost(relPost);
                       }
@@ -2667,6 +2687,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
 
       {/* ================= FLOATING SCROLL NAVIGATION (FOLLOWS USER DOWN THE PAGE) ================= */}
       <div
+        inert={!scrolledDown}
         className={`fixed bottom-[calc(var(--mobile-bottom-nav-clearance)+0.75rem)] md:bottom-6 right-4 sm:right-7 z-40 flex items-center gap-2 bg-white/95 dark:bg-slate-800/95 backdrop-blur-md p-1.5 rounded-2xl shadow-xl border border-gray-200/90 dark:border-slate-700 transition-all duration-300 ${
           scrolledDown ? 'opacity-100 translate-y-0 pointer-events-auto' : 'opacity-0 translate-y-4 pointer-events-none'
         }`}
@@ -2676,7 +2697,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
           onClick={onClose}
           className={`hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer shadow-2xs ${profileAppearance ? 'hover:opacity-80' : 'bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300'}`}
           style={profileAppearance?.accentColor ? { backgroundColor: `${profileAppearance.accentColor}18`, color: profileAppearance.accentColor } : undefined}
-          title={profileAppearance ? 'Back to Profile (Esc)' : 'Back to Feed (Esc)'}
+          title={scrollContainer ? 'Back to Profile (Esc)' : 'Back to Feed (Esc)'}
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>Back</span>
@@ -2697,7 +2718,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
 
         {/* Scroll to Top button: visible on both mobile and desktop! On mobile it's the only one here */}
         <button
-          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          onClick={() => (scrollContainer?.current ?? window).scrollTo({ top: 0, behavior: 'smooth' })}
           className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-gray-100 dark:bg-slate-700 hover:bg-gray-200 dark:hover:bg-slate-600 text-gray-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
           title="Scroll to Top"
         >

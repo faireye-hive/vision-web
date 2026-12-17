@@ -40,6 +40,16 @@ export interface PeakSnapsContainer {
   is_paidout?: boolean;
 }
 
+export interface PeakSnapsCursor {
+  author: string;
+  permlink: string;
+}
+
+export interface PeakSnapsContainerPage {
+  containers: PeakSnapsContainer[];
+  nextCursor: PeakSnapsCursor | null;
+}
+
 export interface ContainerSnapsResult {
   container: PeakSnapsContainer;
   snaps: HivePost[];
@@ -225,11 +235,10 @@ export async function loadRepliesToAccount(
 
 export async function getPeakSnapsContainers(
   limit: number = 10,
-  startAuthor?: string,
-  startPermlink?: string,
+  cursor: PeakSnapsCursor | null = null,
   forceRefresh: boolean = false
-): Promise<PeakSnapsContainer[]> {
-  const cacheKey = `peak_snaps_containers:${limit}:${startAuthor || 'none'}:${startPermlink || 'none'}`;
+): Promise<PeakSnapsContainerPage> {
+  const cacheKey = `peak_snaps_page:${limit}:${cursor?.author || ''}:${cursor?.permlink || ''}`;
 
   return fetchWithCache(
     cacheKey,
@@ -240,9 +249,9 @@ export async function getPeakSnapsContainers(
         limit
       };
 
-      if (startAuthor && startPermlink) {
-        params.start_author = startAuthor;
-        params.start_permlink = startPermlink;
+      if (cursor) {
+        params.start_author = cursor.author;
+        params.start_permlink = cursor.permlink;
       }
 
       // Don't cache outages as an empty feed. fetchWithCache can still return
@@ -252,7 +261,8 @@ export async function getPeakSnapsContainers(
 
       // Filter to container posts and map essential properties
       const mappedContainers = posts
-        .filter((p) => p && p.permlink && p.permlink.startsWith('snap-container-'))
+        .filter((p) => typeof p?.permlink === 'string' && p.permlink.startsWith('snap-container-'))
+        .filter((p) => p.permlink !== cursor?.permlink)
         .map((p) => ({
           author: p.author || 'peak.snaps',
           permlink: p.permlink,
@@ -263,15 +273,24 @@ export async function getPeakSnapsContainers(
           is_paidout: !!p.is_paidout
         }));
 
-      // Keep only containers within 3-5 days
       const now = Date.now();
-      const recent = mappedContainers.filter((c) => {
-        const time = hiveTime(c.created);
+      const isRecent = (created: unknown) => {
+        const time = typeof created === 'string' ? hiveTime(created) : 0;
         return time > 0 && (now - time) <= MAX_CONTAINER_AGE_MS;
-      });
+      };
+      const recent = mappedContainers.filter((c) => isRecent(c.created));
+      const tail = posts[posts.length - 1];
+      // Bridge pages are inclusive. Use the unfiltered tail: a page whose
+      // rows aren't Snap containers may still advance the catalog.
+      const nextCursor = posts.length >= limit && isRecent(tail?.created) &&
+        typeof tail?.permlink === 'string' && tail.permlink && tail.permlink !== cursor?.permlink
+        ? { author: tail.author || 'peak.snaps', permlink: tail.permlink }
+        : null;
 
-      // Guard: if all containers are older than 5 days, keep at least the 3 latest containers
-      return recent.length > 0 || startPermlink ? recent : mappedContainers.slice(0, 3);
+      // Retain the legacy three-container fallback for quiet periods, even
+      // if the newest one is empty. Paging still honors the age cutoff.
+      const containers = recent.length || cursor || nextCursor ? recent : mappedContainers.slice(0, 3);
+      return { containers, nextCursor };
     },
     { ttl: CACHE_TTL.FEED, forceRefresh }
   );
@@ -345,15 +364,20 @@ export async function getContainerSnaps(
       if (!Array.isArray(result)) {
         throw new Error(`Snap replies missing for ${containerPermlink}`);
       }
-      // children counts nested replies too, so any non-empty list is a real page.
-      // An empty list for a container that reports replies is a failed read.
-      if (result.length === 0 && expectedChildren > 0) {
+      // Fail before this result can be cached as a successful empty page.
+      if (!result.length && expectedChildren > 0) {
         throw new Error(`Snap replies empty for ${containerPermlink}`);
       }
       return result;
     },
-    { ttl: CACHE_TTL.DISCUSSION, forceRefresh }
+    // The current list can report replies after an empty container was cached.
+    { ttl: CACHE_TTL.DISCUSSION, forceRefresh: forceRefresh ||
+      (expectedChildren > 0 && apiCache.getStale<any[]>(cacheKey)?.length === 0) }
   );
+  // Also reject an empty result shared with another in-flight caller.
+  if (!replies.length && expectedChildren > 0) {
+    throw new Error(`Snap replies empty for ${containerPermlink}`);
+  }
 
   const snaps = replies
     .map(normalizeSnapComment)

@@ -1,7 +1,7 @@
 import { SavedListsProvider } from './context/SavedListsContext';
 import { SavedListsPicker } from './components/SavedListsPicker';
 import { BlacklistFlairProvider } from './context/BlacklistFlairContext';
-import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { BrowserRouter, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { BookmarksProvider } from './context/BookmarksContext';
@@ -29,7 +29,7 @@ import { requestLogin } from './utils/authEvents';
 import { ThemeMode, getInitialTheme, applyTheme } from './utils/theme';
 import { applyReadingStyle, readReadingStyle } from './utils/readingStyle';
 import { useShortsWordFilter } from './hooks/useShortsWordFilter';
-import { ProfileReaderAppearance } from './features/profile/profileStyleTypes';
+import { readProfileReaderRoute } from './utils/profileReaderRoute';
 import { I18nProvider } from './i18n/I18nContext';
 import type { PostTextHighlight } from './components/PostReader';
 
@@ -62,7 +62,10 @@ function NebulosaApp() {
   const { currentUser, login, logout, joinedCommunities, toggleJoinCommunity, followingUsersList } = useAuth();
   const [communityPosts, setCommunityPosts] = useState<HivePost[]>([]);
   const [discoverPosts, setDiscoverPosts] = useState<HivePost[]>([]);
-  const [profileReaderAppearance, setProfileReaderAppearance] = useState<ProfileReaderAppearance | null>(null);
+  const profileReaderRef = useRef<HTMLElement>(null);
+  const profileReaderOpener = useRef<HTMLElement | null>(null);
+  const profileReaderRoute = readProfileReaderRoute(location.state);
+  const profileReaderAppearance = profileReaderRoute?.readerAppearance;
   const [activePostHighlights, setActivePostHighlights] = useState<{ postKey: string; items: PostTextHighlight[] }>({ postKey: '', items: [] });
 
   const handleDiscoverPostsLoaded = useCallback((loaded: HivePost[]) => {
@@ -138,16 +141,21 @@ function NebulosaApp() {
     (standalonePage === 'explore' || standalonePage === 'manage');
   const isCommunityPage = location.pathname.startsWith('/c/');
   const isCommunityPostOpen = activeNav === 'communities' && Boolean(selectedPost) && !standalonePage;
-  const isProfilePostOpen = Boolean(profileReaderAppearance && selectedPost && standalonePage === 'profile');
+  const isProfilePostOpen = Boolean(profileReaderRoute && selectedPost && standalonePage === 'profile');
   const isShortsRoute = location.pathname === '/shorts' || location.pathname.startsWith('/shorts/@');
   const isHivePostOpenInShorts = activeNav === 'shorts' && location.pathname.startsWith('/post/') && Boolean(selectedPost) && !standalonePage;
   const isPostReading = Boolean(selectedPost && !standalonePage &&
-    (activeNav !== 'shorts' || isHivePostOpenInShorts || isProfilePostOpen) &&
-    (activeNav !== 'communities' || isCommunityPostOpen || isProfilePostOpen));
+    (activeNav !== 'shorts' || isHivePostOpenInShorts) &&
+    (activeNav !== 'communities' || isCommunityPostOpen));
 
-  useEffect(() => {
-    if (!selectedPost) setProfileReaderAppearance(null);
-  }, [selectedPost]);
+  useLayoutEffect(() => {
+    if (isProfilePostOpen) {
+      profileReaderRef.current?.focus({ preventScroll: true });
+    } else if (profileReaderOpener.current) {
+      profileReaderOpener.current.focus({ preventScroll: true });
+      profileReaderOpener.current = null;
+    }
+  }, [isProfilePostOpen]);
   const [visitedCommunityPages, setVisitedCommunityPages] = useState({ explore: false, manage: false });
 
   useEffect(() => {
@@ -263,35 +271,59 @@ function NebulosaApp() {
         )}
 
         {standalonePage === 'profile' && (
-          <ProfilePage
-            username={profileUser || currentUser?.username || ''}
-            onClose={closeStandalonePage}
-            onSelectPost={(post, appearance) => {
-              setProfileReaderAppearance(appearance || null);
-              handleSelectPost(post, true, false, 'profile');
-            }}
-            onOpenUser={(user) => openStandalonePage('profile', user)}
-            onOpenCommunity={(communityName) => {
-              openCommunity(communityName);
-            }}
-          />
+          <div inert={isProfilePostOpen}>
+            <ProfilePage
+              username={profileUser || currentUser?.username || ''}
+              onClose={closeStandalonePage}
+              onSelectPost={(post, appearance) => {
+                profileReaderOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                handleSelectPost(post, true, false, 'profile', appearance);
+              }}
+              onOpenUser={(user) => openStandalonePage('profile', user)}
+              onOpenCommunity={(communityName) => {
+                openCommunity(communityName);
+              }}
+            />
+          </div>
         )}
 
         </Suspense>
 
         {isProfilePostOpen && selectedPost && (
-          <div
-            className="fixed inset-x-0 bottom-0 top-16 z-[90] overflow-y-auto px-2 py-3 sm:px-5 sm:py-5"
+          <section
+            id="profile-post-reader"
+            ref={profileReaderRef}
+            tabIndex={0}
+            aria-label="Post reader"
+            onKeyDown={(event) => {
+              // Content handles Escape once loaded, including its own dialogs.
+              if (event.key === 'Escape' && !event.currentTarget.querySelector('#in-place-post-reader')) {
+                event.stopPropagation();
+                handleClosePost();
+              }
+            }}
+            className="fixed inset-x-0 bottom-0 top-0 z-[90] overflow-y-auto overscroll-y-contain px-2 py-3 sm:px-5 sm:py-5 md:top-[calc(4rem+1px)]"
             style={{ backgroundColor: profileReaderAppearance?.backgroundColor || 'var(--reading-bg, #f8fafc)' }}
           >
             <div className="mx-auto w-full max-w-[980px]">
-              <Suspense fallback={<RouteFallback />}>
+              <Suspense fallback={
+                <>
+                  <button type="button" onClick={handleClosePost} className="min-h-11 rounded-xl border border-slate-300 px-4 text-sm font-semibold dark:border-slate-700">
+                    Back to profile
+                  </button>
+                  <RouteFallback />
+                </>
+              }>
                 <PostReader
                   post={selectedPost}
                   profileAppearance={profileReaderAppearance}
+                  scrollContainer={profileReaderRef}
                   onClose={handleClosePost}
                   onSelectAuthor={openAuthorProfile}
-                  onSelectTag={setTag}
+                  onSelectTag={(t) => {
+                    navigate(`/tag/${encodeURIComponent(t)}`, { replace: true });
+                    window.scrollTo({ top: 0, behavior: 'instant' });
+                  }}
                   currentUser={currentUser}
                   onRequireLogin={requestLogin}
                   onHeadingsExtracted={setPostHeadings}
@@ -300,21 +332,15 @@ function NebulosaApp() {
                 />
               </Suspense>
             </div>
-          </div>
+          </section>
         )}
 
         {/* ================= RESPONSIVE THREE-COLUMN LAYOUT ================= */}
         {!isCommunityPage && location.pathname !== '/following' && <div
-          className={`${isProfilePostOpen
-            ? 'mx-auto grid w-full max-w-[980px] grid-cols-1 items-start justify-center gap-5 rounded-3xl p-1 sm:p-4'
-            : 'grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,824px)_300px] items-start justify-center gap-5'
-          } ${standalonePage && !isEmbeddedCommunitiesPage ? 'hidden' : 'grid'}`}
-          style={isProfilePostOpen && profileReaderAppearance?.backgroundColor
-            ? { backgroundColor: profileReaderAppearance.backgroundColor }
-            : undefined}
+          className={`grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,824px)_300px] items-start justify-center gap-5 ${standalonePage && !isEmbeddedCommunitiesPage ? 'hidden' : 'grid'}`}
         >
           {/* Left Navigation Sidebar */}
-          <aside className={`${isProfilePostOpen ? 'hidden' : 'hidden lg:block sticky top-20 self-start'}`}>
+          <aside className="hidden lg:block sticky top-20 self-start">
             {selectedPost && !hidePostPreviews && !standalonePage && activeNav !== 'shorts' && activeNav !== 'communities' ? (
               <PostSidebar
                 post={selectedPost}
@@ -356,12 +382,11 @@ function NebulosaApp() {
           {/* Center Main Screen Feed Area */}
           <section className="min-w-0 flex-1">
             {activeNav === 'feed' && !selectedPost && !standalonePage && <FeedSectionNav horizontal />}
-            {selectedPost && !standalonePage && (activeNav !== 'shorts' || isProfilePostOpen || isHivePostOpenInShorts) && (activeNav !== 'communities' || isProfilePostOpen) ? (
+            {selectedPost && !standalonePage && (activeNav !== 'shorts' || isHivePostOpenInShorts) && (activeNav !== 'communities') ? (
               <div className="min-w-0 animate-in fade-in duration-150">
                 <Suspense fallback={<RouteFallback />}>
                   <PostReader
                     post={selectedPost}
-                    profileAppearance={profileReaderAppearance}
                     onClose={handleClosePost}
                     onSelectAuthor={openAuthorProfile}
                     onSelectTag={(t) => {
@@ -425,7 +450,7 @@ function NebulosaApp() {
                 </Suspense>
               </div>
             )}
-            {isCommunityPostOpen && !isProfilePostOpen && (
+            {isCommunityPostOpen && (
               <div className="min-w-0 animate-in fade-in duration-150">
                 <Suspense fallback={<RouteFallback />}>
                   <PostReader
@@ -442,7 +467,7 @@ function NebulosaApp() {
                 </Suspense>
               </div>
             )}
-            {activeNav === 'shorts' && !isProfilePostOpen && !isHivePostOpenInShorts && (
+            {activeNav === 'shorts' && !isHivePostOpenInShorts && !isProfilePostOpen && (
               <Suspense fallback={<RouteFallback />}>
                 <ShortsPage
                   selectedTag={shortsFilter.selectedTag}
@@ -467,7 +492,7 @@ function NebulosaApp() {
           </section>
 
           {/* Right Column Contextual Widgets */}
-          <aside className={`${isProfilePostOpen ? 'hidden' : 'hidden xl:block space-y-6 sticky top-20 self-start'}`}>
+          <aside className="hidden xl:block space-y-6 sticky top-20 self-start">
             <RightRail
               discoverPosts={discoverPosts}
               communityPosts={communityPosts}
@@ -562,7 +587,7 @@ function NebulosaApp() {
       />
 
       {/* Mobile Bottom Navigation Bar (Hidden on desktop md:) */}
-      <MobileBottomNav
+      {!isProfilePostOpen && <MobileBottomNav
         activeNav={activeNav}
         onNavChange={handleNavChange}
         currentUser={currentUser}
@@ -586,7 +611,7 @@ function NebulosaApp() {
         onSelectTag={(t) => setTag(t)}
         onOpenFilters={() => setShowContentFilterModal(true)}
         hasStandalonePage={Boolean(standalonePage && !isEmbeddedCommunitiesPage)}
-      />
+      />}
     </div>
   );
 }
