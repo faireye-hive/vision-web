@@ -3,6 +3,7 @@
  * Enables client-side, keyless authentication, voting, posting, and tipping on the Hive blockchain.
  */
 import { hiveRpcCall, getHiveAvatarUrl, resolveHiveAvatarUrl, invalidateFollowingCache } from './hiveApi';
+import { VOTE_PUBLISHED_EVENT } from '../utils/authEvents';
 import { apiCache } from './apiCache';
 import { invalidateProfileCache, invalidateAccountContentCache } from './profileCache';
 
@@ -77,7 +78,6 @@ export interface CurrentUser {
   username: string;
   avatar: string;
   reputation?: number;
-  votingPower?: number;
   hiveBalance?: string;
   hbdBalance?: string;
   hasKeychain: boolean;
@@ -194,8 +194,7 @@ export class KeychainService {
               username: cleanUsername,
               avatar: getHiveAvatarUrl(cleanUsername),
               hasKeychain: true,
-              reputation: 65,
-              votingPower: 100
+              reputation: 65
             };
             this.saveCurrentUser(user);
             resolve({ success: true, user });
@@ -236,6 +235,9 @@ export class KeychainService {
         author,
         weight,
         (response) => {
+          if (response.success) {
+            window.dispatchEvent(new CustomEvent(VOTE_PUBLISHED_EVENT, { detail: username.trim().toLowerCase() }));
+          }
           resolve(response);
         }
       );

@@ -1,3 +1,5 @@
+import { useAuth } from '../context/AuthContext';
+import { VotingPowerAvatar, useVotingPowerLabel } from './VotingPowerAvatar';
 import { useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
@@ -56,6 +58,8 @@ export function MobileMenu({
   onOpenManageFollowing, onOpenAccount, onToggleTheme, onOpenLogin, onLogout, onOpenFilters,
 }: MobileMenuProps) {
   const { t } = useI18n();
+  const { votingPower } = useAuth();
+  const votingPowerLabel = useVotingPowerLabel(votingPower);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useLayoutEffect(() => {
@@ -131,18 +135,21 @@ export function MobileMenu({
               onClick={() => onOpenAccount && activate(() => onOpenAccount(currentUser.username))}
               className={`${row} gap-3 py-3 disabled:cursor-default`}
             >
-              <img
-                src={getProxiedHiveAvatarUrl(currentUser.avatar, currentUser.username, 'small')}
-                alt=""
-                referrerPolicy="no-referrer"
-                onError={(event) => handleImageFallback(event, getHiveAvatarUrl(currentUser.username, 'small'))}
-                className="size-10 shrink-0 rounded-full bg-slate-100 object-cover dark:bg-slate-800"
-              />
+              <VotingPowerAvatar className="size-11" value={votingPower}>
+                <img
+                  src={getProxiedHiveAvatarUrl(currentUser.avatar, currentUser.username, 'small')}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onError={(event) => handleImageFallback(event, getHiveAvatarUrl(currentUser.username, 'small'))}
+                  className="size-full object-cover"
+                />
+              </VotingPowerAvatar>
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-semibold">@{currentUser.username}</span>
                 <span className="block text-sm text-slate-500 dark:text-slate-400">
                   {currentUser.isDemo ? t('menu.demo') : t('menu.viewProfile')}
                 </span>
+                <span className={`block text-xs font-medium tabular-nums ${votingPower === null ? 'text-slate-500 dark:text-slate-400' : 'text-emerald-700 dark:text-emerald-300'}`}>{votingPowerLabel}</span>
               </span>
               {onOpenAccount && <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-400 rtl:rotate-180" />}
             </button>

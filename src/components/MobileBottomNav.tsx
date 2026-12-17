@@ -3,6 +3,10 @@ import { useLocation } from 'react-router-dom';
 import { ChevronUp, Clock, Compass, DollarSign, Flame, Hash, Menu, Rss, TrendingUp, Users, X, Zap } from 'lucide-react';
 import type { SortOption } from '../context/NavigationContext';
 import type { HivePost } from '../services/hiveApi';
+import { useAuth } from '../context/AuthContext';
+import { getHiveAvatarUrl, getProxiedHiveAvatarUrl } from '../utils/hiveAvatar';
+import { handleImageFallback } from '../utils/imageFallback';
+import { useVotingPowerLabel, VotingPowerAvatar } from './VotingPowerAvatar';
 import { useI18n } from '../i18n/I18nContext';
 import { MobileMenu } from './MobileMenu';
 import type { MobileMenuProps } from './MobileMenu';
@@ -60,7 +64,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 }) => {
   const { t } = useI18n();
   const location = useLocation();
-  const { unreadNotificationsCount = 0 } = menuProps;
+  const { currentUser, unreadNotificationsCount = 0 } = menuProps;
+  const { votingPower } = useAuth();
+  const votingPowerLabel = useVotingPowerLabel(votingPower);
   const [showMenu, setShowMenu] = useState(false);
   const [showDiscoverSortPopover, setShowDiscoverSortPopover] = useState(false);
   const [visibleOnScrollUp, setVisibleOnScrollUp] = useState(true);
@@ -317,7 +323,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     aria-haspopup={isMenu ? 'dialog' : undefined}
                     aria-expanded={expanded}
                     aria-controls={expanded ? isMenu ? 'mobile-menu-sheet' : 'mobile-discover-options' : undefined}
-                    title={t(hasDiscoverOptions ? 'mobile.discoverSort' : description)}
+                    aria-description={isMenu && currentUser ? votingPowerLabel : undefined}
+                    title={isMenu && currentUser ? `${t(description)} · ${votingPowerLabel}` : t(hasDiscoverOptions ? 'mobile.discoverSort' : description)}
                     onClick={() => {
                       if (tab === 'menu') {
                         setShowDiscoverSortPopover(false);
@@ -332,9 +339,19 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                       aria-hidden="true"
                       className="relative grid h-7 w-12 max-w-full place-items-center rounded-full"
                     >
-                      <Icon className="size-5 shrink-0" strokeWidth={active ? 2.4 : 2} />
+                      {isMenu && currentUser ? (
+                        <VotingPowerAvatar className="size-7" value={votingPower}>
+                          <img
+                            src={getProxiedHiveAvatarUrl(currentUser.avatar, currentUser.username, 'small')}
+                            alt=""
+                            className="size-full object-cover"
+                            referrerPolicy="no-referrer"
+                            onError={(event) => handleImageFallback(event, getHiveAvatarUrl(currentUser.username, 'small'))}
+                          />
+                        </VotingPowerAvatar>
+                      ) : <Icon className="size-5 shrink-0" strokeWidth={active ? 2.4 : 2} />}
                       {hasDiscoverOptions && <ChevronUp className={`absolute end-0.5 size-2.5 ${expanded ? 'rotate-180' : ''}`} />}
-                      {hasUnread && <span className="absolute end-2 top-0 size-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-950" />}
+                      {hasUnread && <span className="absolute end-2 -top-0.5 size-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-950" />}
                     </span>
                     <span className={`max-w-full truncate text-[0.75rem] leading-tight tracking-[0.015em] max-[359px]:text-[0.6875rem] ${active ? 'font-semibold' : 'font-medium'}`}>
                       {t(label)}

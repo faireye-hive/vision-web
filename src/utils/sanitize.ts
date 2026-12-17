@@ -2,12 +2,14 @@ import DOMPurify from 'dompurify';
 import { buildVideoFacadeHtml, transformVideoEmbedsInMarkdown } from './videoEmbeds';
 import { hasUrlCredentials, isSafeContentLink } from './urlSafety';
 import { getSafeImageUrl } from './imagePolicy';
+import { protectMarkdownCode, renderMarkdownLists, renderSetextHeadings } from './markdownBlocks';
 
 export { ALLOWED_IMAGE_DOMAINS, getSafeImageUrl, isAllowedImageHost } from './imagePolicy';
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   // Only links and images may retain URL-bearing attributes.
   if (node.tagName !== 'IMG') node.removeAttribute('src');
+  if (node.tagName !== 'OL') node.removeAttribute('start');
   if (node.tagName !== 'A') {
     node.removeAttribute('href');
     node.removeAttribute('target');
@@ -60,14 +62,14 @@ const ALLOWED_TAGS = [
   'blockquote', 'pre', 'code',
   'ul', 'ol', 'li',
   'strong', 'b', 'em', 'i', 'u', 's', 'del', 'strike', 'mark', 'sub', 'sup',
-  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'table', 'caption', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
   'img', 'figure', 'figcaption',
   'a', 'span', 'div', 'center',
 ];
 
 const ALLOWED_ATTR = [
   'href', 'src', 'alt', 'title', 'class', 'id', 'target', 'rel',
-  'width', 'height', 'align', 'loading', 'data-video-placeholder'
+  'width', 'height', 'align', 'start', 'loading', 'data-video-placeholder'
 ];
 
 export interface PostHeading {
@@ -124,10 +126,18 @@ function linkifyPostTextNodes(root: ParentNode): void {
       if (isUrl) {
         // Keep sentence punctuation outside the clickable URL, and retain
         // closing parentheses only when they belong to the URL itself.
-        while (/[.,!?;:]$/.test(label)) label = label.slice(0, -1);
-        while (label.endsWith(')') && (label.match(/\)/g)?.length || 0) > (label.match(/\(/g)?.length || 0)) {
-          label = label.slice(0, -1);
+        label = label.replace(/[.,!?;:]+$/, '');
+        let parentheses = 0;
+        for (const ch of label) {
+          if (ch === '(') parentheses++;
+          if (ch === ')') parentheses--;
         }
+        let end = label.length;
+        while (end > 0 && label[end - 1] === ')' && parentheses < 0) {
+          end--;
+          parentheses++;
+        }
+        label = label.slice(0, end);
         if (!label) continue;
         try {
           const parsed = new URL(label);
@@ -190,11 +200,7 @@ function protectRawTags(text: string, store: string[]): string {
 }
 
 function restoreRawTags(text: string, store: string[]): string {
-  let result = text;
-  store.forEach((tag, i) => {
-    result = result.split(`\u0000TAG${i}\u0000`).join(tag);
-  });
-  return result;
+  return text.replace(/\u0000TAG(\d+)\u0000/g, (_match, index: string) => store[Number(index)] ?? '');
 }
 
 function escapeHtmlAttribute(value: string): string {
@@ -421,10 +427,19 @@ export function markdownToSafeHtmlWithHeadings(
   if (!markdown || typeof markdown !== 'string') return { html: '', headings: [] };
 
   const headings: PostHeading[] = [];
-  let headingIndex = 0;
   const tagStore: string[] = [];
+  const code = { INLINECODE: [] as string[], CODEBLOCK: [] as string[] };
 
-  let text = markdown.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+  // Protect literal text before script removal and media conversion. Markers
+  // can't come from the post itself and are expanded only after block parsing.
+  let text = protectMarkdownCode(markdown, (source, language, block) => {
+    const kind = block ? 'CODEBLOCK' : 'INLINECODE';
+    const escaped = escapeHtmlAttribute(source);
+    const idx = code[kind].push(block
+      ? '<pre><code' + (language ? ' class="language-' + language + '"' : '') + '>' + escaped + '</code></pre>'
+      : '<code>' + escaped + '</code>') - 1;
+    return String.fromCharCode(0) + kind + idx + String.fromCharCode(0);
+  }).replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
 
   text = text
     .replace(/<center\b[^>]*>/gi, '<div class="text-center nebulosa-centered-block">')
@@ -445,23 +460,6 @@ export function markdownToSafeHtmlWithHeadings(
 
   // Protege tags HTML já existentes no post (raw <img>, <div>, <sub>, <iframe> etc.)
   text = protectRawTags(text, tagStore);
-
-  // Protege blocos e trechos de código
-  const codeBlocks: string[] = [];
-  text = text.replace(/```([a-zA-Z0-9]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
-    const escaped = escapeHtmlEntities(code.replace(/\n$/, ''));
-    const idx = codeBlocks.length;
-    codeBlocks.push(`<pre><code${lang ? ` class="language-${lang}"` : ''}>${escaped}</code></pre>`);
-    return `\u0000CODEBLOCK${idx}\u0000`;
-  });
-
-  const inlineCodes: string[] = [];
-  text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
-    const escaped = escapeHtmlEntities(code);
-    const idx = inlineCodes.length;
-    inlineCodes.push(`<code>${escaped}</code>`);
-    return `\u0000INLINECODE${idx}\u0000`;
-  });
 
   // Protege pontuação escapada com "\" (ex: \_, \*, \[) para não disparar
   // negrito/itálico/listas indevidamente — restaura o caractere puro no final
@@ -515,7 +513,7 @@ export function markdownToSafeHtmlWithHeadings(
   // Protect remaining plain URLs from Markdown emphasis delimiters embedded
   // in their path. Run after Markdown images and links have been parsed.
   const plainUrls: string[] = [];
-  text = text.replace(/https?:\/\/[^\s<>"']+/gi, (url) => {
+  text = text.replace(/https?:\/\/[^\s<>"'\u0000]+/gi, (url) => {
     const idx = plainUrls.length;
     plainUrls.push(url);
     return `\u0000PLAINURL${idx}\u0000`;
@@ -525,32 +523,9 @@ export function markdownToSafeHtmlWithHeadings(
   const tableBlocks: string[] = [];
   text = convertMarkdownTables(text, tableBlocks);
 
-  // Linhas separadoras — aceita marcadores espaçados: "---", "***", "* * *"
-  text = text.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gim, '<hr />');
-
-  // Listas não-ordenadas
-  text = text.replace(/(?:^[ \t]*[-*+] .+$\n?)+/gim, (block) => {
-    const items = block
-      .trim()
-      .split(/\n/)
-      .map((line) => line.replace(/^[ \t]*[-*+] /, '').trim())
-      .filter(Boolean)
-      .map((item) => `<li>${item}</li>`)
-      .join('');
-    return `<ul>${items}</ul>\n`;
-  });
-
-  // Listas ordenadas
-  text = text.replace(/(?:^[ \t]*\d+\. .+$\n?)+/gim, (block) => {
-    const items = block
-      .trim()
-      .split(/\n/)
-      .map((line) => line.replace(/^[ \t]*\d+\.\s+/, '').trim())
-      .filter(Boolean)
-      .map((item) => `<li>${item}</li>`)
-      .join('');
-    return `<ol>${items}</ol>\n`;
-  });
+  // Setext titles consume their underline before thematic breaks are rendered.
+  text = renderSetextHeadings(text).replace(/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, '<hr />');
+  text = renderMarkdownLists(text);
 
   // Blockquotes, com suporte a headings internos
   text = text.replace(
@@ -600,31 +575,13 @@ export function markdownToSafeHtmlWithHeadings(
   // protected raw tags. Table cells can contain the same placeholders as the
   // surrounding Markdown, so restoring them while the table is still stored
   // separately leaves visible text such as "INLINECODE0" in rendered posts.
-  tableBlocks.forEach((tableHtml, i) => {
-    html = html.split(`\u0000TABLE${i}\u0000`).join(tableHtml);
-  });
+  html = html.replace(/\u0000TABLE(\d+)\u0000/g, (_match, index: string) => tableBlocks[Number(index)] ?? '');
 
   html = restoreRawTags(html, tagStore);
 
-  html = html.replace(/<h([1-6])([^>]*)>(.*?)<\/h\1>/gi, (match, levelStr, attrs, innerContent) => {
-    const level = parseInt(levelStr, 10);
-    const cleanText = innerContent.replace(/<[^>]+>/g, '').trim();
-    if (!cleanText) return match;
-    const id = `post-heading-${headingIndex++}`;
-    headings.push({ id, text: cleanText, level });
-    const cleanAttrs = attrs.replace(/\sid=(['"][^'"]*['"]|\S+)/gi, '');
-    return `<h${level} id="${id}" ${cleanAttrs}>${innerContent}</h${level}>`;
-  });
-
-  codeBlocks.forEach((codeHtml, i) => {
-    html = html.split(`\u0000CODEBLOCK${i}\u0000`).join(codeHtml);
-  });
-  inlineCodes.forEach((codeHtml, i) => {
-    html = html.split(`\u0000INLINECODE${i}\u0000`).join(codeHtml);
-  });
-  escapedChars.forEach((ch, i) => {
-    html = html.split(`\u0000ESC${i}\u0000`).join(ch);
-  });
+  html = html.replace(/\u0000(INLINECODE|CODEBLOCK|ESC)(\d+)\u0000/g, (_match, kind: 'INLINECODE' | 'CODEBLOCK' | 'ESC', index: string) =>
+    (kind === 'ESC' ? escapeHtmlEntities(escapedChars[Number(index)] ?? '') : code[kind][Number(index)]) ?? ''
+  );
   const safeHtml = sanitizeHtml(html);
   // Some Hive posts contain an embedded player plus a separate “Watch on
   // 3Speak” link. That link can survive the Markdown conversion as a second
@@ -633,14 +590,28 @@ export function markdownToSafeHtmlWithHeadings(
   template.innerHTML = safeHtml;
   for (const node of template.content.querySelectorAll('[class], [id]')) {
     const classes = [...node.classList].filter((name) =>
-      CONTENT_CLASSES.has(name) || (node.tagName === 'CODE' && /^language-[a-z0-9]+$/i.test(name))
+      CONTENT_CLASSES.has(name) || (node.tagName === 'CODE' && /^language-[a-z0-9][a-z0-9_+-]{0,31}$/i.test(name))
     );
     if (classes.length) node.setAttribute('class', classes.join(' '));
     else node.removeAttribute('class');
 
-    if (!/^H[1-6]$/.test(node.tagName) || !/^post-heading-\d+$/.test(node.id)) {
-      node.removeAttribute('id');
-    }
+    node.removeAttribute('id');
+  }
+  // Derive the sidebar from the sanitized DOM. Inline code, HTML entities and
+  // accent marks get their actual visible text instead of temporary markers.
+  for (const heading of template.content.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+    const text = (heading.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const id = 'post-heading-' + headings.length;
+    heading.id = id;
+    headings.push({ id, text, level: Number(heading.tagName.slice(1)) });
+  }
+  for (const table of template.content.querySelectorAll('table')) {
+    if (table.parentElement?.classList.contains('nebulosa-markdown-table-scroll')) continue;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'nebulosa-markdown-table-scroll';
+    table.replaceWith(wrapper);
+    wrapper.append(table);
   }
   for (const image of template.content.querySelectorAll('img')) {
     if (image.hasAttribute('src')) {

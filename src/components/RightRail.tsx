@@ -50,7 +50,6 @@ export function RightRail({
     setTag,
     setFeedAuthor,
     handleSelectAuthor,
-    feedAuthor,
     standalonePage,
   } = useNavigation();
   const { currentUser, followingUsersList, setFollowingUsersList } = useAuth();
@@ -222,17 +221,13 @@ export function RightRail({
     {highlightedTextsCard}
     <RecommendedUsersCard
       currentUser={currentUser}
-      feedPosts={[]}
+      feedPosts={discoverPosts}
       onSelectAuthor={handleSelectAuthor}
-      activeAuthor={feedAuthor}
       followingUsers={followingUsersList}
-      onFollowChange={(targetUser, isNowFollowing) => {
+      onFollowChange={(targetUser) => {
         setFollowingUsersList((prev) => {
           const targetLower = targetUser.toLowerCase();
-          if (isNowFollowing) {
-            return prev.some((user) => user.toLowerCase() === targetLower) ? prev : [...prev, targetUser];
-          }
-          return prev.filter((user) => user.toLowerCase() !== targetLower);
+          return prev.some((user) => user.toLowerCase() === targetLower) ? prev : [...prev, targetUser];
         });
       }}
     />

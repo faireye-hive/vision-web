@@ -50,6 +50,8 @@ import { SearchPreviewPopover } from './SearchPreviewPopover';
 import { UiLanguageButton } from './UiLanguagePicker';
 import { NsfwPreference } from './NsfwGate';
 import { DesktopAccountMenu } from './DesktopAccountMenu';
+import { useAuth } from '../context/AuthContext';
+import { useVotingPowerLabel, VotingPowerAvatar } from './VotingPowerAvatar';
 import { pollWhileVisible } from '../utils/visiblePolling';
 import { useI18n } from '../i18n/I18nContext';
 
@@ -101,6 +103,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   const { unreadCount: unreadNotificationsCount } = useNotifications();
   const { openCommunity } = useNavigation();
   const { t } = useI18n();
+  const { votingPower } = useAuth();
+  const votingPowerLabel = useVotingPowerLabel(votingPower);
   const [searchInput, setSearchInput] = useState('');
   const [showSearchPopover, setShowSearchPopover] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
@@ -682,30 +686,26 @@ export const Navbar: React.FC<NavbarProps> = ({
                   aria-expanded={showUserMenu}
                   aria-controls={showUserMenu ? 'user-menu-dropdown' : undefined}
                   onClick={() => setShowUserMenu(!showUserMenu)}
-                  title={`Signed in as @${currentUser.username}${unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount} unread notifications)` : ''}`}
-                  className={`flex items-center gap-2 p-1 pe-2.5 rounded-xl border transition focus:outline-none cursor-pointer active:scale-[0.98] shadow-sm group/userbtn ${
+                  aria-label={`${t('nav.menu')} · @${currentUser.username} · ${votingPowerLabel}${unreadNotificationsCount > 0 ? ` · ${t('nav.unread', { count: unreadNotificationsCount })}` : ''}`}
+                  title={`@${currentUser.username} · ${votingPowerLabel}`}
+                  className={`flex items-center gap-2 p-1 pe-2.5 rounded-xl border transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 cursor-pointer active:scale-[0.98] shadow-sm group/userbtn ${
                     unreadNotificationsCount > 0
                       ? 'border-rose-300 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 ring-2 ring-rose-400/30'
                     : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-blue-300 dark:hover:border-blue-800 hover:shadow-sm'
                   }`}
                 >
                   <div className="relative">
-                    <img
-                      src={getProxiedHiveAvatarUrl(currentUser.avatar, currentUser.username, 'small')}
-                      alt={currentUser.username}
-                      referrerPolicy="no-referrer"
-                      className={`w-7 h-7 object-cover rounded-full border shadow-2xs ${
-                        unreadNotificationsCount > 0 ? 'border-rose-300 ring-1 ring-rose-400' : 'border-gray-100 dark:border-slate-700 ring-1 ring-black/5'
-                      }`}
-                      onError={(event) => handleImageFallback(event, getHiveAvatarUrl(currentUser.username, 'small'))}
-                    />
-                    {unreadNotificationsCount > 0 ? (
-                      <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-                        <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-500 border border-white dark:border-slate-900"></span>
-                      </span>
-                    ) : (
-                      <span className="absolute bottom-0 right-0 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
+                    <VotingPowerAvatar className="size-8" value={votingPower}>
+                      <img
+                        src={getProxiedHiveAvatarUrl(currentUser.avatar, currentUser.username, 'small')}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="size-full object-cover"
+                        onError={(event) => handleImageFallback(event, getHiveAvatarUrl(currentUser.username, 'small'))}
+                      />
+                    </VotingPowerAvatar>
+                    {unreadNotificationsCount > 0 && (
+                      <span aria-hidden="true" className="absolute -end-0.5 -top-0.5 size-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900" />
                     )}
                   </div>
                   <span className={`text-xs font-bold hidden @min-[53rem]/shell:inline max-w-[100px] truncate ${

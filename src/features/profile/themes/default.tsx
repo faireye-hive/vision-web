@@ -1,3 +1,5 @@
+import { useAuth } from '../../../context/AuthContext';
+import { VotingPowerAvatar } from '../../../components/VotingPowerAvatar';
 import { PostNsfwGate } from '../../../components/NsfwGate';
 import { BlacklistFlair } from '../../../components/BlacklistFlair';
 import { Link } from 'react-router-dom';
@@ -61,6 +63,9 @@ const ThemeHeader: React.FC<ThemeProps> = ({
   const avatar = getProxiedHiveAvatarUrl(meta.profile_image, username, 'large');
   const [failedCover, setFailedCover] = useState<string>();
   const [failedAvatar, setFailedAvatar] = useState<string>();
+  const { votingPower: ownVotingPower } = useAuth();
+  const imageSource = failedAvatar === avatar ? AVATAR_PLACEHOLDER : avatar;
+  const onImageError = failedAvatar === avatar ? undefined : () => setFailedAvatar(avatar);
   const secondary = 'inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800';
   const listLink = 'inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-slate-950/65 px-3 text-xs font-medium text-white transition hover:bg-slate-950/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white';
   const statClass = 'flex min-h-11 min-w-0 flex-col items-center justify-center rounded-lg px-1 text-xs font-medium text-slate-500 transition hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-400 dark:hover:bg-blue-950 dark:hover:text-blue-300 sm:min-w-20';
@@ -94,10 +99,15 @@ const ThemeHeader: React.FC<ThemeProps> = ({
       </div>
       <div className="relative px-3 pb-3 sm:px-6 sm:pb-5">
         <div className="flex items-start justify-between gap-1.5">
-          <img src={failedAvatar === avatar ? AVATAR_PLACEHOLDER : avatar} alt={`${username} avatar`}
-            onError={failedAvatar === avatar ? undefined : () => setFailedAvatar(avatar)}
-            className="-mt-8 size-16 shrink-0 rounded-2xl border-4 border-white bg-slate-100 object-cover shadow-sm dark:border-[#111827] min-[380px]:-mt-10 min-[380px]:size-20 sm:-mt-12 sm:size-24 sm:rounded-3xl"
-          />
+          {isOwner ? (
+            <VotingPowerAvatar announce className="-mt-8 size-16 min-[380px]:-mt-10 min-[380px]:size-20 sm:-mt-12 sm:size-24" value={ownVotingPower}>
+              <img src={imageSource} alt="" onError={onImageError} className="size-full object-cover" />
+            </VotingPowerAvatar>
+          ) : (
+            <img src={imageSource} alt={`${username} avatar`} onError={onImageError}
+              className="-mt-8 size-16 shrink-0 rounded-2xl border-4 border-white bg-slate-100 object-cover shadow-sm dark:border-[#111827] min-[380px]:-mt-10 min-[380px]:size-20 sm:-mt-12 sm:size-24 sm:rounded-3xl"
+            />
+          )}
           <div className="flex min-w-0 flex-wrap justify-end gap-1.5 pt-2.5 sm:gap-2 sm:pt-3">
             {isOwner ? (
               <button type="button" onClick={onOpenCustomizer} aria-haspopup="dialog" className={`${secondary} px-3.5`}>
@@ -145,6 +155,8 @@ const ThemeHeader: React.FC<ThemeProps> = ({
 const ThemeSidebar: React.FC<ThemeProps> = ({ profile, account, votingPower, reputation, isOwner, onOpenCustomizer }) => {
   const meta = profile?.metadata?.profile || {};
   const [showDetails, setShowDetails] = useState(false);
+  const { votingPower: ownVotingPower } = useAuth();
+  const actualVotingPower = isOwner ? ownVotingPower : votingPower;
   const rawWebsite = typeof meta.website === 'string' ? meta.website.trim() : '';
   const website = getSafeProfileWebsite(meta.website);
 
@@ -169,7 +181,7 @@ const ThemeSidebar: React.FC<ThemeProps> = ({ profile, account, votingPower, rep
             Account details <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
           </summary>
           <dl className="mt-3 space-y-2 text-xs text-slate-500 dark:text-slate-400">
-            <div className="flex justify-between gap-2"><dt>Voting power</dt><dd className="font-semibold text-slate-700 dark:text-slate-200">{votingPower}%</dd></div>
+            <div className="flex justify-between gap-2"><dt>Voting power</dt><dd className="font-semibold text-slate-700 dark:text-slate-200">{actualVotingPower === null ? '—' : `${Math.round(actualVotingPower)}%`}</dd></div>
             <div className="flex justify-between gap-2"><dt>Reputation</dt><dd className="font-semibold text-slate-700 dark:text-slate-200">{reputation}</dd></div>
           </dl>
         </details>
