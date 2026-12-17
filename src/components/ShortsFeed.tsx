@@ -1,3 +1,4 @@
+import './ShortsFeed.css';
 import { useAuth } from '../context/AuthContext';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -24,7 +25,8 @@ import {
   Reply,
   SlidersHorizontal,
   Plus,
-  Flame
+  Flame,
+  Zap
 } from 'lucide-react';
 import { HivePost, getHiveAvatarUrl } from '../services/hiveApi';
 import { AVATAR_PLACEHOLDER, handleImageFallback } from '../utils/imageFallback';
@@ -50,9 +52,14 @@ import { MobileShortsTagsModal } from './MobileShortsTagsModal';
 import { getFavoriteTags, saveFavoriteTags } from '../utils/shortsNoiseFilter';
 import { ShieldAlert, Loader2, Camera } from 'lucide-react';
 
-const sourceButtonClass = 'flex flex-none min-h-[42px] items-center justify-center gap-1.5 rounded-md px-1 py-2 text-xs font-semibold transition-colors sm:px-3 sm:text-sm';
-const activeSourceClass = 'bg-neutral-200 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100';
-const idleSourceClass = 'text-slate-600 hover:bg-neutral-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-neutral-900 dark:hover:text-white';
+const FEED_SOURCES = [
+  { value: 'all', id: 'shorts-nav-all-btn', label: 'shorts.discover', Icon: Compass },
+  { value: 'following', id: 'shorts-nav-feed-btn', label: 'shorts.following', Icon: Users },
+  { value: 'hot', id: 'shorts-nav-hot-btn', label: 'shorts.hot', Icon: Flame },
+  { value: 'replies', id: 'shorts-nav-replies-btn', label: 'shorts.replies', Icon: Reply },
+] as const;
+
+const feedControl = 'shorts-feed-control inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl font-semibold transition-colors disabled:opacity-50';
 
 interface ShortsFeedProps {
   currentUser: CurrentUser | null;
@@ -127,7 +134,16 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
 
   // Filter query (search by text or author)
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [showSearch, setShowSearch] = useState<boolean>(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
+  const filterButtonRef = useRef<HTMLButtonElement>(null);
+  const tagsButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (showSearch) searchInputRef.current?.focus({ preventScroll: true });
+  }, [showSearch]);
+
 
   // Detail Modal state for opened short
   const navigate = useNavigate();
@@ -246,6 +262,23 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   const [isNavbarVisible, setIsNavbarVisible] = useState<boolean>(true);
   const lastScrollYRef = useRef<number>(0);
   const [showComposerModal, setShowComposerModal] = useState<boolean>(false);
+  const composerDialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = composerDialogRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    if (window.matchMedia('(pointer: fine)').matches) {
+      dialog.querySelector('textarea')?.focus({ preventScroll: true });
+    }
+    return () => { if (dialog.open) dialog.close(); };
+  }, [showComposerModal, isViewingDetail]);
+
+  const closeComposer = () => {
+    composerDialogRef.current?.close();
+    setShowComposerModal(false);
+  };
+
   const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState<boolean>(false);
   const [isTagsModalOpen, setIsTagsModalOpen] = useState<boolean>(false);
   const [localHashtags, setLocalHashtags] = useState<{ tag: string; count: number }[]>([]);
@@ -571,7 +604,8 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       // 3. Search query check
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        const matchesAuthor = snap.author.toLowerCase().includes(q);
+        const authorQuery = q.replace(/^@/, '');
+        const matchesAuthor = Boolean(authorQuery && snap.author.toLowerCase().includes(authorQuery));
         const matchesBody = (snap.body || '').toLowerCase().includes(q);
         const matchesCat = (snap.category || '').toLowerCase().includes(q);
         if (!matchesAuthor && !matchesBody && !matchesCat) {
@@ -748,12 +782,32 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
     });
   };
 
+  const filterActive = filterEnabled && (blockedWords.length > 0 || blockedAuthors.length > 0 || hiddenCount > 0);
+  const refreshLoading = isContainerFeed ? loading : sourceLoading;
+  const refresh = () => {
+    if (isContainerFeed) void loadInitialFeed(true);
+    else void loadSourceFeed(true);
+  };
+  const selectSource = (next: ShortsSource) => {
+    if ((next === 'following' || next === 'replies') && !currentUser) {
+      onRequireLogin?.();
+      return;
+    }
+    onSelectTag?.('');
+    onSourceChange?.(next);
+  };
+  const closeSearch = () => {
+    setShowSearch(false);
+    setSearchQuery('');
+    searchButtonRef.current?.focus();
+  };
+
   return (
     <div
       id={id}
       onTouchStart={handleFeedTouchStart}
       onTouchEnd={handleFeedTouchEnd}
-      className="shorts-page shorts-readable w-full max-w-none mx-auto space-y-3"
+      className="shorts-page shorts-readable mx-auto w-full max-w-none min-w-0 space-y-3 px-2 sm:px-0"
     >
       {postSuccessMessage && (
         <div role="status" className="fixed right-5 top-20 z-[60] flex items-center gap-2 rounded-2xl border border-emerald-200 bg-white px-4 py-3 text-sm font-medium text-emerald-800 shadow-xl dark:border-emerald-900/70 dark:bg-slate-900 dark:text-emerald-300">
@@ -762,199 +816,170 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
         </div>
       )}
 
-      {/* ================= STICKY SCROLL-AWARE SUB-NAVBAR ================= */}
-      <nav
+      <div
         id="shorts-mobile-subnav"
-        aria-label="Shorts Feed Categories"
-        className={`sticky top-0 z-30 transition-all duration-300 ease-in-out lg:hidden ${
-          isNavbarVisible ? 'translate-y-0 opacity-100 pointer-events-auto' : '-translate-y-full opacity-0 pointer-events-none'
+        className={`shorts-feed-toolbar sticky top-0 z-30 min-w-0 rounded-2xl p-1.5 transition-[transform,opacity] duration-200 motion-reduce:transition-none md:top-[4.25rem] lg:static ${
+          isNavbarVisible || showSearch ? '' : 'pointer-events-none -translate-y-full opacity-0 focus-within:pointer-events-auto focus-within:translate-y-0 focus-within:opacity-100 lg:pointer-events-auto lg:translate-y-0 lg:opacity-100'
         }`}
       >
-        <div className="w-full min-w-0 overflow-x-auto scrollbar-none bg-white/95 dark:bg-slate-900/95 backdrop-blur-md py-1 border-y border-slate-200/80 dark:border-slate-800 shadow-sm flex items-center justify-start gap-1 sm:gap-1.5 sm:rounded-xl sm:border-x sm:p-1.5">
-          <button
-            type="button"
-            id="shorts-nav-all-btn"
-            onClick={() => {
-              if (onSelectTag) onSelectTag('');
-              if (onSourceChange) onSourceChange('all');
-            }}
-            aria-pressed={source === 'all'}
-            className={`${sourceButtonClass} ${source === 'all' ? activeSourceClass : idleSourceClass}`}
-          >
-            <Compass className="shorts-source-nav-icon w-3.5 h-3.5" />
-            <span>{t('shorts.discover')}</span>
-          </button>
-
-          <button
-            type="button"
-            id="shorts-nav-feed-btn"
-            onClick={() => {
-              if (!currentUser && onRequireLogin) {
-                onRequireLogin();
-                return;
-              }
-              if (onSelectTag) onSelectTag('');
-              if (onSourceChange) onSourceChange('following');
-            }}
-            aria-pressed={source === 'following'}
-            className={`${sourceButtonClass} ${source === 'following' ? activeSourceClass : idleSourceClass}`}
-          >
-            <Users className="shorts-source-nav-icon w-3.5 h-3.5" />
-            <span>{t('shorts.following')}</span>
-          </button>
-
-          <button
-            type="button"
-            id="shorts-nav-hot-btn"
-            onClick={() => {
-              if (onSelectTag) onSelectTag('');
-              if (onSourceChange) onSourceChange('hot');
-            }}
-            aria-pressed={source === 'hot'}
-            className={`${sourceButtonClass} ${source === 'hot' ? activeSourceClass : idleSourceClass}`}
-          >
-            <Flame className="shorts-source-nav-icon w-3.5 h-3.5" />
-            <span>{t('shorts.hot')}</span>
-          </button>
-
-          <button
-            type="button"
-            id="shorts-nav-replies-btn"
-            onClick={() => {
-              if (!currentUser && onRequireLogin) {
-                onRequireLogin();
-                return;
-              }
-              if (onSelectTag) onSelectTag('');
-              if (onSourceChange) onSourceChange('replies');
-            }}
-            aria-pressed={source === 'replies'}
-            className={`${sourceButtonClass} ${source === 'replies' ? activeSourceClass : idleSourceClass}`}
-          >
-            <Reply className="shorts-source-nav-icon w-3.5 h-3.5" />
-            <span>{t('shorts.replies')}</span>
-          </button>
-
-
-          <button
-            type="button"
-            id="shorts-nav-filter-btn"
-            onClick={() => setIsFilterDrawerOpen(true)}
-            aria-label={t('shorts.filters')}
-            className={`flex h-[42px] w-[42px] flex-none items-center justify-center gap-1.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-              isFilterDrawerOpen
-                ? activeSourceClass
-                : (blockedWords.length > 0 || blockedAuthors.length > 0 || (hiddenCount > 0 && filterEnabled))
-                ? 'text-blue-600 dark:text-blue-400 bg-blue-50/80 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60'
-                : idleSourceClass
-            }`}
-            title={t('shorts.filtersTitle')}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span className="sr-only sm:not-sr-only">{t('shorts.filters')}</span>
-            {(blockedWords.length > 0 || blockedAuthors.length > 0 || (hiddenCount > 0 && filterEnabled)) && (
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
-            )}
-          </button>
-        </div>
-      </nav>
-
-      {(source === 'following' || source === 'replies') && (
-        <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 rounded-2xl px-4 py-2.5 border border-slate-200/70 dark:border-slate-800 text-xs shadow-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-gray-800 dark:text-slate-100">
-              {source === 'following' ? t('shorts.fromFollowing') : t('shorts.repliesToMine')}
+        <header className="shorts-feed-heading flex min-w-0 items-center justify-between gap-1 rounded-xl px-0.5 sm:px-1.5">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+            <span aria-hidden="true" className="shorts-feed-emblem hidden size-7 shrink-0 place-items-center rounded-lg min-[350px]:grid sm:size-9">
+              <Zap className="size-3.5 sm:size-[18px]" />
             </span>
-            {source === 'replies' && (
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-mono font-semibold">
-                {t('shorts.pageSize')}
-              </span>
-            )}
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-bold leading-tight tracking-tight text-slate-950 dark:text-slate-50 sm:text-lg">{t('nav.shorts')}</h1>
+              <p className="shorts-feed-hint hidden text-[12px] leading-snug sm:block">{t('nav.shortsDesc')}</p>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center justify-end gap-0.5">
             <button
+              ref={searchButtonRef}
+              id="shorts-search-toggle"
               type="button"
-              onClick={() => loadSourceFeed(true)}
-              disabled={sourceLoading}
-              className="text-xs text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
-              title={t('shorts.refresh')}
-              aria-label={t('shorts.refresh')}
+              onClick={() => showSearch ? closeSearch() : setShowSearch(true)}
+              aria-label={t('nav.search')}
+              aria-controls={showSearch ? 'shorts-search-box' : undefined}
+              aria-expanded={showSearch}
+              title={t('nav.search')}
+              className={`${feedControl} px-1`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${sourceLoading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{t('shorts.refresh')}</span>
+              <Search aria-hidden="true" className="size-4 shrink-0" />
+              <span className="shorts-tool-label max-sm:sr-only">{t('nav.search')}</span>
+            </button>
+            <button
+              ref={tagsButtonRef}
+              id="shorts-mobile-floating-tags"
+              type="button"
+              onClick={() => setIsTagsModalOpen(true)}
+              aria-label={t('shorts.browseTags')}
+              aria-expanded={isTagsModalOpen}
+              title={t('shorts.browseTags')}
+              className={`${feedControl} px-1`}
+            >
+              <Hash aria-hidden="true" className="size-4 shrink-0" />
+              <span className="shorts-tool-label max-sm:sr-only">{t('shorts.tags')}</span>
+            </button>
+            <button
+              ref={filterButtonRef}
+              id="shorts-nav-filter-btn"
+              type="button"
+              onClick={() => setIsFilterDrawerOpen(true)}
+              aria-label={t('shorts.filters')}
+              aria-haspopup="dialog"
+              aria-expanded={isFilterDrawerOpen}
+              title={t('shorts.filtersTitle')}
+              className={`${feedControl} relative px-1`}
+            >
+              <SlidersHorizontal aria-hidden="true" className="size-4 shrink-0" />
+              <span className="shorts-tool-label max-sm:sr-only">{t('shorts.filters')}</span>
+              {filterActive && <span aria-hidden="true" className="absolute end-1 top-1 size-1.5 rounded-full bg-violet-500 dark:bg-violet-300" />}
             </button>
             <button
               type="button"
-              onClick={() => onSourceChange?.('all')}
-              className="text-blue-600 dark:text-blue-400 font-semibold cursor-pointer hover:underline"
+              onClick={refresh}
+              disabled={refreshLoading}
+              aria-label={t('shorts.refresh')}
+              title={t('shorts.refresh')}
+              className={`${feedControl} px-1`}
             >
+              <RefreshCw aria-hidden="true" className={`size-4 shrink-0 ${refreshLoading ? 'motion-safe:animate-spin' : ''}`} />
+              <span className="shorts-tool-label hidden lg:inline">{t('shorts.refresh')}</span>
+            </button>
+          </div>
+        </header>
+        <nav aria-label="Shorts Feed Categories" className="shorts-feed-sources grid w-full min-w-0 grid-cols-4 gap-1 rounded-xl p-0.5 lg:hidden">
+          {FEED_SOURCES.map(({ value, id, label, Icon }) => (
+            <button
+              key={value}
+              type="button"
+              id={id}
+              onClick={() => selectSource(value)}
+              aria-pressed={source === value}
+              className="shorts-feed-source flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-[10px] px-1 text-center font-semibold lg:flex-1"
+            >
+              <Icon aria-hidden="true" className="shorts-source-nav-icon size-3.5 shrink-0" />
+              <span className="min-w-0 leading-tight [overflow-wrap:anywhere]">{t(label)}</span>
+            </button>
+          ))}
+        </nav>
+        {showSearch && (
+          <div
+            id="shorts-search-box"
+            role="search"
+            className="shorts-feed-search mx-0.5 mb-0.5 mt-1 flex min-w-0 items-center gap-2 rounded-xl ps-3"
+            aria-label={t('nav.shorts')}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                closeSearch();
+              }
+            }}
+          >
+            <Search aria-hidden="true" className="size-4 shrink-0 text-violet-600 dark:text-violet-300" />
+            <input
+              ref={searchInputRef}
+              id="shorts-search-input"
+              type="search"
+              aria-label={`${t('nav.search')} · ${t('nav.shorts')}`}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder={t('nav.search')}
+              autoComplete="off"
+              className="h-11 w-full min-w-0 bg-transparent text-base text-slate-950 outline-none dark:text-slate-100"
+            />
+            <button
+              type="button"
+              onClick={closeSearch}
+              aria-label={t('mobile.close')}
+              className={feedControl}
+            >
+              <X aria-hidden="true" className="size-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {(source === 'following' || source === 'replies' || selectedTag || (filterEnabled && hiddenCount > 0)) && (
+        <div className="shorts-feed-context flex min-w-0 flex-wrap items-center gap-2 rounded-xl px-3 py-1.5 text-[12px]">
+          {source === 'following' && <span>{t('shorts.fromFollowing')}</span>}
+          {source === 'replies' && (
+            <span className="flex flex-wrap items-center gap-1.5">
+              {t('shorts.repliesToMine')}
+              <span className="shorts-feed-pill rounded px-1.5 py-0.5">{t('shorts.pageSize')}</span>
+            </span>
+          )}
+          {(source === 'following' || source === 'replies') && (
+            <button type="button" onClick={() => selectSource('all')} className="shorts-feed-link min-h-10 rounded-lg px-1 font-semibold">
               {t('shorts.showAll')}
             </button>
-          </div>
-        </div>
-      )}
-
-      {sourceLoading && (
-        <p className="text-xs text-gray-500 dark:text-slate-400 px-1">{t('shorts.loading')}</p>
-      )}
-      {sourceError && (
-        <p className="text-xs text-rose-600 dark:text-rose-400 px-1">{sourceError}</p>
-      )}
-
-      {/* ================= ACTIVE FILTER BANNER (Moved here) ================= */}
-      {(selectedTag || (hiddenCount > 0 && filterEnabled) || source === 'all' || source === 'hot') && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 py-1 text-[11px] animate-in fade-in duration-150">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {selectedTag && (
-              <div className="flex items-center gap-1.5 rounded-lg border border-blue-100 bg-blue-50/80 px-2 py-1 font-medium text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-300">
-                <Hash className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>#{selectedTag}</span>
-                <button
-                  onClick={() => onSelectTag && onSelectTag('')}
-                  className="ml-0.5 hover:text-blue-900 dark:hover:text-blue-100 font-bold px-1"
-                  title={t('shorts.clearHashtag')}
-                >
-                  &times;
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsTagsModalOpen(true)}
-                  className="ml-1 text-[11px] text-blue-600 dark:text-blue-400 font-bold hover:underline pl-1 border-l border-blue-200 dark:border-blue-800"
-                >
-                  {t('shorts.change')}
-                </button>
-              </div>
-            )}
-            {hiddenCount > 0 && filterEnabled && (
-              <div className="flex items-center gap-1.5 text-slate-400 dark:text-slate-500">
-                <ShieldAlert className="h-3 w-3" />
-                <span>{t('shorts.hiddenCount', { count: hiddenCount })}</span>
-                <button
-                  type="button"
-                  onClick={() => setIsFilterDrawerOpen(true)}
-                  className="font-medium text-slate-500 underline decoration-slate-300 underline-offset-2 transition hover:text-blue-600 dark:text-slate-400 dark:decoration-slate-600 dark:hover:text-blue-400"
-                >
-                  {t('sidebar.manage')}
-                </button>
-              </div>
-            )}
-          </div>
-          {(source === 'all' || source === 'hot') && (
-            <button
-              type="button"
-              onClick={() => void loadInitialFeed(true)}
-              disabled={loading || sourceLoading}
-              className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-600 shadow-xs transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-wait disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-800 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
-              title={t('shorts.refresh')}
-              aria-label={t('shorts.refresh')}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{t('shorts.refresh')}</span>
-            </button>
+          )}
+          {selectedTag && (
+            <div className="shorts-feed-pill inline-flex min-w-0 items-center rounded-xl ps-2">
+              <button type="button" onClick={() => setIsTagsModalOpen(true)} title={t('shorts.change')}
+                className="inline-flex min-h-10 min-w-0 items-center gap-1 rounded-lg font-semibold">
+                <Hash aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="truncate">{selectedTag}</span>
+              </button>
+              <button type="button" onClick={() => onSelectTag?.('')} aria-label={t('shorts.clearHashtag')}
+                className="shorts-feed-control grid size-11 shrink-0 place-items-center rounded-lg">
+                <X aria-hidden="true" className="size-3.5" />
+              </button>
+            </div>
+          )}
+          {hiddenCount > 0 && filterEnabled && (
+            <div className="flex items-center gap-1.5">
+              <ShieldAlert aria-hidden="true" className="size-3.5" />
+              <span>{t('shorts.hiddenCount', { count: hiddenCount })}</span>
+              <button type="button" onClick={() => setIsFilterDrawerOpen(true)} className="shorts-feed-link min-h-10 rounded-lg px-1 font-semibold">
+                {t('sidebar.manage')}
+              </button>
+            </div>
           )}
         </div>
       )}
-
+      {sourceLoading && <p role="status" className="shorts-feed-hint px-1.5 text-xs">{t('shorts.loading')}</p>}
+      {sourceError && <p role="alert" className="px-1.5 text-xs text-rose-700 dark:text-rose-300">{sourceError}</p>}
 
       {/* ================= ERROR STATE ================= */}
       {isContainerFeed && error && (
@@ -1035,9 +1060,9 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       )}
 
       {/* ================= SNAPS STREAM ================= */}
-      <div className="space-y-3 sm:space-y-4">
+      <div id="shorts-feed-list" className="shorts-stream grid min-w-0 gap-2.5 sm:gap-3" aria-busy={refreshLoading}>
         {displayedSnaps.map((snap) => (
-          <div key={`${snap.author}/${snap.permlink}`}>
+          <div className="min-w-0" key={`${snap.author}/${snap.permlink}`}>
             <ShortCard
               snap={snap}
               discussionMap={discussionMap}
@@ -1059,7 +1084,8 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       {/* ================= BOTTOM INFINITE SCROLL OBSERVER & LOADER ================= */}
       <div
         ref={bottomObserverRef}
-        className="py-4 text-center"
+        id="shorts-feed-pagination"
+        className="py-3 text-center"
       >
         {!isContainerFeed && sourceHasMore && !hasMoreToDisplay && (sourceNeedsManualPage || manualSearch || !visibleSnaps.length) && (
           <button
@@ -1086,7 +1112,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
           <button
             type="button"
             onClick={loadNextContainer}
-            className="text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline px-4 py-2 cursor-pointer"
+            className={`${feedControl} shorts-feed-older border px-4 text-xs`}
           >
             {containerPage === 'retry' ? t('shorts.retry') : source === 'hot' ? t('shorts.loadMoreHot') : t('shorts.loadOlder')}
           </button>
@@ -1100,47 +1126,35 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
         )}
       </div>
 
-      {!isViewingDetail && (
-        <div className="shorts-mobile-floating-control pointer-events-none fixed right-6 z-40 flex flex-col items-end gap-2">
+        {!isViewingDetail && (
           <button
-            type="button"
             id="shorts-fab-compose-btn"
-            onClick={() => setShowComposerModal(true)}
-            className="group pointer-events-auto flex h-14 w-14 items-center justify-center rounded-full bg-blue-600 text-white shadow-xl shadow-blue-600/25 transition hover:scale-105 hover:bg-blue-700 active:scale-95"
-            title={t('shorts.writeSnapTitle')}
-          >
-            <Plus className="h-6 w-6 transition-transform group-hover:rotate-90" />
-          </button>
-
-          <button
             type="button"
-            id="shorts-mobile-floating-tags"
-            onClick={() => setIsTagsModalOpen(true)}
-            className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/95 px-3 text-xs font-semibold text-slate-800 shadow-lg backdrop-blur-md transition active:scale-95 dark:border-slate-800 dark:bg-slate-900/95 dark:text-slate-100 lg:hidden"
-            title={t('shorts.browseTags')}
+            onClick={() => setShowComposerModal(true)}
+            title={t('shorts.writeSnapTitle')}
+            aria-label={t('shorts.writeSnapTitle')}
+            aria-haspopup="dialog"
+            className="shorts-feed-compose shorts-mobile-floating-control fixed z-40 inline-flex min-h-12 min-w-12 items-center justify-center gap-2 rounded-2xl min-[768px]:px-3 lg:hidden"
           >
-            <Hash className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span className="max-w-[110px] truncate">{selectedTag ? `#${selectedTag}` : t('shorts.tags')}</span>
-            {selectedTag && (
-              <span
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectTag?.('');
-                }}
-                className="ml-0.5 text-slate-400 hover:text-rose-500 font-black p-0.5"
-                title={t('shorts.clearTag')}
-              >
-                &times;
-              </span>
-            )}
+            <Plus aria-hidden="true" className="size-5 shrink-0" />
+            <span className="hidden text-[13px] font-semibold md:inline">{t('shorts.writeShort')}</span>
           </button>
-        </div>
-      )}
+        )}
 
       {/* ================= MOBILE QUICK SNAP MODAL ================= */}
       {!isViewingDetail && showComposerModal && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 p-0 backdrop-blur-sm animate-in fade-in sm:items-center sm:p-5">
-          <div role="dialog" aria-modal="true" aria-labelledby="shorts-compose-title" className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-5 shadow-2xl animate-in slide-in-from-bottom-6 duration-200 dark:border-slate-800 dark:bg-slate-900 sm:max-w-xl sm:rounded-3xl sm:animate-in sm:zoom-in-95">
+        <dialog
+          ref={composerDialogRef}
+          aria-labelledby="shorts-compose-title"
+          onCancel={(event) => { event.preventDefault(); closeComposer(); }}
+          onClick={(event) => {
+            if (event.target !== event.currentTarget) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeComposer();
+          }}
+          className="shorts-feed-dialog fixed inset-x-0 top-auto bottom-0 mx-auto my-0 w-full max-h-[92dvh] max-w-xl overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 sm:inset-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-3xl"
+        >
+          <div className="space-y-3 p-4 sm:p-5">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-2">
                 <img
@@ -1156,9 +1170,9 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setShowComposerModal(false)}
+                onClick={closeComposer}
                 aria-label={t('shorts.closeComposer')}
-                className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 rounded-xl cursor-pointer"
+                className={feedControl}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1169,9 +1183,9 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               value={composerText}
               onChange={(e) => setComposerText(e.target.value)}
               placeholder="What would you like to share?"
+              aria-label={t('shorts.shareThought')}
               rows={5}
-              autoFocus
-              className="w-full resize-none rounded-2xl border border-slate-200 bg-slate-50 p-4 text-[15px] leading-relaxed text-slate-800 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-100 dark:focus:bg-slate-800"
+              className="min-h-28 w-full resize-y rounded-2xl border border-slate-200 bg-slate-50 p-3 text-[15px] leading-relaxed text-slate-800 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-blue-500/10 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-100 dark:focus:bg-slate-800"
             />
 
             {postErrorMessage && (
@@ -1232,10 +1246,10 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                 type="button"
                 onClick={async () => {
                   const success = await handlePostSnap();
-                  if (success) setShowComposerModal(false);
+                  if (success) closeComposer();
                 }}
                 disabled={!composerText.trim() || cleanCharCount > 300 || isPosting}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                className="shorts-feed-compose inline-flex min-h-11 items-center gap-1.5 rounded-xl px-3 text-[13px] font-bold disabled:opacity-50"
               >
                 {isPosting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                 <span>{isPosting ? 'Posting...' : 'Post Snap'}</span>
@@ -1243,13 +1257,16 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
 
       {/* ================= SHORTS FILTER & NOISE CONTROL DRAWER ================= */}
       <ShortsFilterDrawer
         isOpen={isFilterDrawerOpen}
-        onClose={() => setIsFilterDrawerOpen(false)}
+        onClose={() => {
+          setIsFilterDrawerOpen(false);
+          filterButtonRef.current?.focus({ preventScroll: true });
+        }}
         blockedWords={blockedWords}
         onAddWord={onAddWord || (() => {})}
         onRemoveWord={onRemoveWord || (() => {})}
@@ -1269,7 +1286,10 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       {/* ================= MOBILE SHORTS TAGS SELECTION MODAL ================= */}
       <MobileShortsTagsModal
         isOpen={isTagsModalOpen}
-        onClose={() => setIsTagsModalOpen(false)}
+        onClose={() => {
+          setIsTagsModalOpen(false);
+          tagsButtonRef.current?.focus({ preventScroll: true });
+        }}
         hashtags={localHashtags}
         selectedTag={selectedTag}
         onSelectTag={onSelectTag || (() => {})}

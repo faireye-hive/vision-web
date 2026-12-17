@@ -1,0 +1,165 @@
+/* Scoped to the Shorts feed so the profile reader and the shared app shell do not change. */
+.shorts-page {
+  --shorts-line: #dce2ef;
+  --shorts-surface: #fff;
+  --shorts-base: #f2f4fa;
+  --shorts-ink: #414c67;
+  --shorts-meta: #57627b;
+  --shorts-accent: #4c36a2;
+  --shorts-selected: #eee9fd;
+}
+
+html.dark .shorts-page {
+  --shorts-line: #302f3e;
+  --shorts-surface: #171722;
+  --shorts-base: #20202b;
+  --shorts-ink: #d9daea;
+  --shorts-meta: #b4b3ca;
+  --shorts-accent: #d9c9ff;
+  --shorts-selected: #33264f;
+}
+
+.shorts-feed-toolbar,
+.shorts-feed-context {
+  border: 1px solid var(--shorts-line);
+  background: var(--shorts-surface);
+}
+
+.shorts-feed-heading {
+  background: linear-gradient(103deg, var(--shorts-selected) -25%, var(--shorts-surface) 57%);
+}
+
+.shorts-feed-emblem,
+.shorts-feed-pill {
+  color: var(--shorts-accent);
+  background: var(--shorts-selected);
+}
+
+.shorts-feed-hint,
+.shorts-feed-context {
+  color: var(--shorts-meta);
+}
+
+.shorts-feed-toolbar {
+  box-shadow: 0 4px 12px #1713290c;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.shorts-feed-sources,
+.shorts-feed-search {
+  background: var(--shorts-base);
+}
+
+.shorts-feed-search:focus-within {
+  outline: 2px solid #8b6bd8;
+  outline-offset: -2px;
+}
+
+.shorts-feed-source,
+.shorts-feed-control {
+  color: var(--shorts-ink);
+}
+
+.shorts-feed-source {
+  font-size: 0.875rem;
+}
+
+.shorts-tool-label {
+  min-width: 0;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.shorts-feed-source:hover,
+.shorts-feed-control:hover:not(:disabled),
+.shorts-feed-control[aria-expanded="true"] {
+  color: var(--shorts-accent);
+  background: var(--shorts-base);
+}
+
+.shorts-feed-source[aria-pressed="true"] {
+  color: var(--shorts-accent);
+  background: var(--shorts-selected);
+  box-shadow: inset 0 0 0 1px #977ac94d;
+}
+
+.shorts-feed-link {
+  color: var(--shorts-accent);
+}
+
+.shorts-feed-older {
+  border-color: var(--shorts-line);
+  background: var(--shorts-surface);
+}
+
+.shorts-page button:focus-visible {
+  outline: 2px solid #9875e7;
+  outline-offset: 2px;
+}
+
+.shorts-feed-compose {
+  background: linear-gradient(110deg, #5242c2, #6551cd);
+  color: #fff;
+  box-shadow: 0 5px 16px #5645b840;
+}
+
+.shorts-feed-compose:hover:not(:disabled) {
+  background: linear-gradient(110deg, #4735af, #5a46bd);
+}
+
+#shorts-fab-compose-btn {
+  inset-inline-end: max(0.75rem, env(safe-area-inset-right, 0px));
+}
+
+.shorts-stream > div > article {
+  border: 1px solid var(--shorts-line);
+  border-radius: 1.125rem;
+  box-shadow: 0 2px 8px #19143a0b;
+}
+
+.shorts-stream > div > article > div:first-child {
+  padding: clamp(0.625rem, 1.6vw, 1rem);
+}
+
+.shorts-feed-dialog::backdrop {
+  background: #111023a8;
+}
+
+.shorts-feed-dialog > div {
+  padding-block-end: max(1rem, env(safe-area-inset-bottom, 0px));
+}
+
+html:has(.shorts-feed-dialog[open]) {
+  overflow: hidden;
+}
+
+@media (max-width: 420px) {
+  .shorts-feed-source {
+    font-size: 0.75rem;
+  }
+  .shorts-feed-source svg {
+    display: none;
+  }
+}
+
+
+/* Respect the existing accessible text while keeping one action row on narrow screens. */
+@media (max-width: 380px) {
+  .shorts-stream .shorts-action-button {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+    justify-content: center;
+  }
+
+  .shorts-stream .shorts-action-compact {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+}
