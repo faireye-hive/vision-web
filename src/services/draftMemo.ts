@@ -1,3 +1,4 @@
+import { getHiveKeychain } from './keychainBridge';
 import { getAccount } from './hiveApi';
 import { KeychainService } from './keychain';
 
@@ -7,7 +8,7 @@ export async function encodeDraftMemo(text: string, account: string, sender?: st
     throw new Error('Enter a valid Hive account name.');
   }
 
-  if (sender && window.hive_keychain?.requestEncodeMessage) {
+  if (sender && getHiveKeychain()?.requestEncodeMessage) {
     const response = await KeychainService.encodeMemoMessage(sender, recipient, text);
     if (!response.success || typeof response.result !== 'string' || !response.result.startsWith('#')) {
       throw new Error(response.message || response.error || 'Hive Keychain could not encode this text.');

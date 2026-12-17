@@ -4,6 +4,7 @@
  */
 import { hiveRpcCall, getHiveAvatarUrl, resolveHiveAvatarUrl, invalidateFollowingCache } from './hiveApi';
 import { VOTE_PUBLISHED_EVENT } from '../utils/authEvents';
+import { getHiveKeychain } from './keychainBridge';
 import { apiCache } from './apiCache';
 import { invalidateProfileCache, invalidateAccountContentCache } from './profileCache';
 
@@ -91,7 +92,7 @@ export class KeychainService {
    * Check if Hive Keychain extension is injected in the browser window
    */
   static isInstalled(): boolean {
-    return typeof window !== 'undefined' && !!window.hive_keychain;
+    return typeof window !== 'undefined' && !!getHiveKeychain();
   }
 
   /**
@@ -176,15 +177,19 @@ export class KeychainService {
       return { success: false, error: 'Please enter a valid Hive username.' };
     }
 
-    const hasKeychain = this.isInstalled() && Boolean(window.hive_keychain?.requestSignBuffer);
+    let keychain = getHiveKeychain(true);
+    if (!keychain?.requestSignBuffer && typeof window !== 'undefined') {
+      await new Promise(resolve => window.setTimeout(resolve, 450));
+      keychain = getHiveKeychain();
+    }
 
-    if (!hasKeychain) {
+    if (!keychain?.requestSignBuffer) {
       return { success: false, error: 'Hive Keychain was not detected. Use Demo mode for read-only browsing.' };
     }
 
     return new Promise((resolve) => {
       const message = `Vision Web login timestamp: ${Date.now()}`;
-      window.hive_keychain!.requestSignBuffer!(
+      keychain!.requestSignBuffer!(
         cleanUsername,
         message,
         'Posting',
@@ -226,10 +231,10 @@ export class KeychainService {
     weight: number = 10000 // 10000 = 100%
   ): Promise<KeychainResponse> {
     if (this.isDemoSession()) return this.demoReadOnlyResponse();
-    if (!this.isInstalled() || !window.hive_keychain?.requestVote) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestVote) return this.unavailableResponse();
 
     return new Promise((resolve) => {
-      window.hive_keychain!.requestVote!(
+      getHiveKeychain()!.requestVote!(
         username,
         permlink,
         author,
@@ -261,7 +266,7 @@ export class KeychainService {
       format: 'markdown'
     });
 
-    const keychain = typeof window === 'undefined' ? undefined : window.hive_keychain;
+    const keychain = typeof window === 'undefined' ? undefined : getHiveKeychain();
     if (!keychain?.requestPost) return this.unavailableResponse();
     const requestPost = keychain.requestPost;
 
@@ -297,11 +302,12 @@ export class KeychainService {
     const cleanPermlink = permlink.trim();
     const json = JSON.stringify(['reblog', { account: cleanUser, author: cleanAuthor, permlink: cleanPermlink }]);
 
-    if (!this.isInstalled() || !window.hive_keychain?.requestCustomJson) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestCustomJson) return this.unavailableResponse();
 
     return new Promise((resolve) => {
       try {
-        if (!window.hive_keychain?.requestCustomJson) {
+        const provider = getHiveKeychain();
+        if (!provider?.requestCustomJson) {
           resolve({
             success: false,
             error: 'Hive Keychain requestCustomJson is not available.'
@@ -309,7 +315,7 @@ export class KeychainService {
           return;
         }
 
-        window.hive_keychain.requestCustomJson(
+        provider.requestCustomJson(
           cleanUser,
           'follow',
           'Posting',
@@ -352,7 +358,7 @@ export class KeychainService {
     }
 
     return new Promise((resolve) => {
-      window.hive_keychain!.requestCustomJson!(
+      getHiveKeychain()!.requestCustomJson!(
         username,
         'community',
         'Posting',
@@ -388,10 +394,10 @@ export class KeychainService {
       }
     ]);
 
-    if (!this.isInstalled() || !window.hive_keychain?.requestCustomJson) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestCustomJson) return this.unavailableResponse();
 
     return new Promise((resolve) => {
-      window.hive_keychain!.requestCustomJson!(
+      getHiveKeychain()!.requestCustomJson!(
         follower,
         'follow',
         'Posting',
@@ -414,9 +420,9 @@ export class KeychainService {
     action: 'blacklist' | 'unblacklist' | 'follow_blacklist' | 'unfollow_blacklist' | 'follow_muted' | 'unfollow_muted'
   ): Promise<KeychainResponse> {
     if (this.isDemoSession()) return this.demoReadOnlyResponse();
-    if (!this.isInstalled() || !window.hive_keychain?.requestCustomJson) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestCustomJson) return this.unavailableResponse();
     return new Promise(resolve => {
-      window.hive_keychain!.requestCustomJson!(follower, 'follow', 'Posting',
+      getHiveKeychain()!.requestCustomJson!(follower, 'follow', 'Posting',
         JSON.stringify(['follow', { follower, following, what: [action] }]),
         `${action.replaceAll('_', ' ')} @${following}`, resolve);
     });
@@ -436,18 +442,18 @@ export class KeychainService {
             new TextEncoder().encode(value.id).length > 32 || new TextEncoder().encode(value.json).length > 8192) throw new Error();
       }
     } catch { return { success: false, error: 'Invalid no-rewards snap operation.' }; }
-    if (!this.isInstalled() || !window.hive_keychain?.requestBroadcast) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestBroadcast) return this.unavailableResponse();
     return new Promise(resolve => {
-      try { window.hive_keychain!.requestBroadcast!(username, operations, 'Posting', response => resolve(response || { success: false, error: 'No response from Keychain.' })); }
+      try { getHiveKeychain()!.requestBroadcast!(username, operations, 'Posting', response => resolve(response || { success: false, error: 'No response from Keychain.' })); }
       catch { resolve({ success: false, error: 'Keychain could not publish the snap event.' }); }
     });
   }
 
   static async encodeMemoMessage(username: string, receiver: string, plaintext: string): Promise<KeychainResponse> {
     // Keychain authorizes this local encryption. Publishing is a separate operation.
-    if (!this.isInstalled() || !window.hive_keychain?.requestEncodeMessage) return { success: false, error: 'Hive Keychain with memo encryption support is required.' };
+    if (!this.isInstalled() || !getHiveKeychain()?.requestEncodeMessage) return { success: false, error: 'Hive Keychain with memo encryption support is required.' };
     return new Promise(resolve => {
-      try { window.hive_keychain!.requestEncodeMessage!(username, receiver, `#${plaintext}`, 'Memo', response => resolve(response || { success: false, error: 'No response from Keychain.' })); }
+      try { getHiveKeychain()!.requestEncodeMessage!(username, receiver, `#${plaintext}`, 'Memo', response => resolve(response || { success: false, error: 'No response from Keychain.' })); }
       catch { resolve({ success: false, error: 'Keychain could not encrypt this message.' }); }
     });
   }
@@ -455,9 +461,9 @@ export class KeychainService {
   static async decodeMemoMessage(username: string, ciphertext: string): Promise<KeychainResponse> {
     if (this.isDemoSession()) return this.demoReadOnlyResponse();
     if (!/^#[1-9A-HJ-NP-Za-km-z]{50,}$/.test(ciphertext)) return { success: false, error: 'Invalid encrypted memo.' };
-    if (!this.isInstalled() || !window.hive_keychain?.requestVerifyKey) return { success: false, error: 'Hive Keychain with your private memo key is required.' };
+    if (!this.isInstalled() || !getHiveKeychain()?.requestVerifyKey) return { success: false, error: 'Hive Keychain with your private memo key is required.' };
     return new Promise(resolve => {
-      try { window.hive_keychain!.requestVerifyKey!(username, ciphertext, 'Memo', response => resolve(response || { success: false, error: 'No response from Keychain.' })); }
+      try { getHiveKeychain()!.requestVerifyKey!(username, ciphertext, 'Memo', response => resolve(response || { success: false, error: 'No response from Keychain.' })); }
       catch { resolve({ success: false, error: 'Keychain could not decrypt this message.' }); }
     });
   }
@@ -473,12 +479,12 @@ export class KeychainService {
         return { success: false, error: 'Refusing to publish an invalid encrypted chat message.' };
       }
     } catch { return { success: false, error: 'Invalid encrypted chat message.' }; }
-    if (!this.isInstalled() || !window.hive_keychain?.requestBroadcast) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestBroadcast) return this.unavailableResponse();
     const operations = [...new Set([username, recipient])].map(account => ['custom_json', {
       required_auths: [], required_posting_auths: [username], id: `nebulosa.chat.${account}`, json
     }]);
     return new Promise(resolve => {
-      try { window.hive_keychain!.requestBroadcast!(username, operations, 'Posting', response => resolve(response || { success: false, error: 'No response from Keychain.' })); }
+      try { getHiveKeychain()!.requestBroadcast!(username, operations, 'Posting', response => resolve(response || { success: false, error: 'No response from Keychain.' })); }
       catch { resolve({ success: false, error: 'Keychain could not publish this encrypted message.' }); }
     });
   }
@@ -486,10 +492,10 @@ export class KeychainService {
   static async publishSavedList(username: string, id: string, json: string, title: string): Promise<KeychainResponse> {
     if (this.isDemoSession()) return this.demoReadOnlyResponse();
     if (!id || new TextEncoder().encode(id).length > 32 || new TextEncoder().encode(json).length > 8192) return { success: false, error: 'Invalid list payload size.' };
-    if (!this.isInstalled() || !window.hive_keychain?.requestCustomJson) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestCustomJson) return this.unavailableResponse();
     return new Promise(resolve => {
       try {
-        window.hive_keychain!.requestCustomJson!(username, id, 'Posting', json, title,
+        getHiveKeychain()!.requestCustomJson!(username, id, 'Posting', json, title,
           response => resolve(response || { success: false, error: 'No response from Keychain.' }));
       } catch (error) { resolve({ success: false, error: error instanceof Error ? error.message : 'Keychain failed.' }); }
     });
@@ -517,10 +523,10 @@ export class KeychainService {
       }
     ]);
 
-    if (!this.isInstalled() || !window.hive_keychain?.requestCustomJson) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestCustomJson) return this.unavailableResponse();
 
     return new Promise((resolve) => {
-      window.hive_keychain!.requestCustomJson!(
+      getHiveKeychain()!.requestCustomJson!(
         follower,
         'follow',
         'Posting',
@@ -571,12 +577,12 @@ export class KeychainService {
       }
     ];
 
-    if (!this.isInstalled() || !window.hive_keychain?.requestBroadcast) {
+    if (!this.isInstalled() || !getHiveKeychain()?.requestBroadcast) {
       return { success: false, error: 'Updating your profile requires Hive Keychain with broadcast support.' };
     }
 
     return new Promise((resolve) => {
-      window.hive_keychain!.requestBroadcast!(cleanUsername, [op], 'Posting', response => {
+      getHiveKeychain()!.requestBroadcast!(cleanUsername, [op], 'Posting', response => {
         if (response.success) {
           apiCache.invalidate(`account:${cleanUsername}`);
           apiCache.invalidate(`profile:${cleanUsername}`);
@@ -598,10 +604,10 @@ export class KeychainService {
     displayName: string = 'Broadcast Custom JSON'
   ): Promise<KeychainResponse> {
     if (this.isDemoSession()) return this.demoReadOnlyResponse();
-    if (!this.isInstalled() || !window.hive_keychain?.requestCustomJson) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestCustomJson) return this.unavailableResponse();
 
     return new Promise((resolve) => {
-      window.hive_keychain!.requestCustomJson!(
+      getHiveKeychain()!.requestCustomJson!(
         username,
         id,
         keyType,
@@ -625,10 +631,10 @@ export class KeychainService {
     currency: 'HIVE' | 'HBD' = 'HIVE'
   ): Promise<KeychainResponse> {
     if (this.isDemoSession()) return this.demoReadOnlyResponse();
-    if (!this.isInstalled() || !window.hive_keychain?.requestTransfer) return this.unavailableResponse();
+    if (!this.isInstalled() || !getHiveKeychain()?.requestTransfer) return this.unavailableResponse();
 
     return new Promise((resolve) => {
-      window.hive_keychain!.requestTransfer!(
+      getHiveKeychain()!.requestTransfer!(
         username,
         to,
         amount,
