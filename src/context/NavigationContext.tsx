@@ -1,3 +1,6 @@
+import { readProfileReaderRoute } from '../utils/profileReaderRoute';
+import type { ProfileReaderRoute } from '../utils/profileReaderRoute';
+import type { ProfileReaderAppearance } from '../features/profile/profileStyleTypes';
 import { legacySnapsRedirect } from '../utils/snapsRoutes';
 import { isNsfwContent } from '../utils/nsfw';
 import { communityNameFromPath, communityPath, COMMUNITY_NAME } from '../utils/communityRoutes';
@@ -49,7 +52,7 @@ export interface NavigationContextType {
   setSelectedPost: (post: HivePost | null) => void;
   postHeadings: PostHeading[];
   setPostHeadings: React.Dispatch<React.SetStateAction<PostHeading[]>>;
-  handleSelectPost: (post: HivePost, pushHistory?: boolean, jumpToComments?: boolean, preserveStandalonePage?: StandalonePage) => void;
+  handleSelectPost: (post: HivePost, pushHistory?: boolean, jumpToComments?: boolean, preserveStandalonePage?: StandalonePage, readerAppearance?: ProfileReaderAppearance | null) => void;
   handleClosePost: () => void;
   handleSelectHeading: (id: string) => void;
   handleOpenNotificationPost: (author: string, permlink: string) => Promise<void>;
@@ -120,7 +123,6 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
   const activeNavRef = useRef<NavTab>(activeNav);
   activeNavRef.current = activeNav;
   const openedPostInAppRef = useRef<boolean>(false);
-  const returnToProfileAfterPostRef = useRef(false);
   selectedPostRef.current = selectedPost;
   const tagRef = useRef<string>(tag);
   tagRef.current = tag;
@@ -301,8 +303,9 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
       if (segments.length >= 2) {
         const cleanAuthor = segments[0].replace(/^@/, '');
         const cleanPermlink = segments.slice(1).join('/');
-        const routeState = location.state as { readerOrigin?: string } | null;
-        setStandalonePage(routeState?.readerOrigin === 'profile' ? 'profile' : null);
+        const profileRoute = readProfileReaderRoute(location.state);
+        if (profileRoute) setProfileUser(profileRoute.profileUsername);
+        setStandalonePage(profileRoute ? 'profile' : null);
         loadShell(cleanAuthor, cleanPermlink);
         return release;
       }
@@ -551,15 +554,20 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
     return () => window.clearTimeout(timer);
   }, []);
 
-  const handleSelectPost = useCallback((post: HivePost, pushHistory = true, jumpToComments = false, preserveStandalonePage?: StandalonePage) => {
-    saveScrollPosition();
+  const handleSelectPost = useCallback((post: HivePost, pushHistory = true, jumpToComments = false, preserveStandalonePage?: StandalonePage, readerAppearance?: ProfileReaderAppearance | null) => {
+    const previousProfileReader = readProfileReaderRoute(location.state);
+    const profileRoute: ProfileReaderRoute | undefined = preserveStandalonePage === 'profile' && profileUser
+      ? { readerOrigin: 'profile', profileUsername: profileUser, readerAppearance: readerAppearance ?? previousProfileReader?.readerAppearance }
+      : undefined;
+    if (!profileRoute) saveScrollPosition();
     setSelectedPost(post);
-    setStandalonePage(preserveStandalonePage || null);
-    returnToProfileAfterPostRef.current = preserveStandalonePage === 'profile';
+    setStandalonePage(profileRoute ? 'profile' : null);
     openedPostInAppRef.current = true;
     navigate(
       `/post/@${post.author}/${post.permlink}${jumpToComments ? '#comments' : ''}`,
-      preserveStandalonePage === 'profile' ? { state: { readerOrigin: 'profile' } } : undefined
+      // Related posts swap the content of the same overlay rather than adding
+      // extra Back presses before the original profile can be reached.
+      { state: profileRoute, replace: Boolean(profileRoute && previousProfileReader) }
     );
 
     // If the post was passed with an incomplete or truncated body (e.g. HiveSense snippet or from recommendation),
@@ -587,20 +595,17 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
         })
         .catch((err) => console.error('Failed to fetch full post for selected post:', err));
     }
-  }, [navigate, saveScrollPosition, currentUser?.username]);
+  }, [navigate, saveScrollPosition, currentUser?.username, location.state, profileUser]);
 
   const handleClosePost = useCallback(() => {
-    setSelectedPost(null);
     setPostHeadings([]);
 
-    if (returnToProfileAfterPostRef.current) {
-      returnToProfileAfterPostRef.current = false;
+    if (readProfileReaderRoute(location.state)) {
       openedPostInAppRef.current = false;
-      setStandalonePage('profile');
-      navigate(`/profile/@${profileUser || currentUser?.username || ''}`, { replace: true });
-      restoreScrollPosition();
+      navigate(-1);
       return;
     }
+    setSelectedPost(null);
 
     if (activeNav === 'shorts') {
       openedPostInAppRef.current = false;
@@ -635,7 +640,7 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
 
     // Restore scroll position for non-shorts tabs
     restoreScrollPosition();
-  }, [activeNav, feedSection, tag, sort, communitySubTopic, profileUser, currentUser?.username, navigate, restoreScrollPosition]);
+  }, [activeNav, feedSection, tag, sort, communitySubTopic, location.state, navigate, restoreScrollPosition]);
 
   const handleSelectHeading = useCallback((id: string) => {
     const element = document.getElementById(id);

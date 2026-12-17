@@ -1,12 +1,12 @@
-import { HivePost } from './hiveApi';
-import { PeakSnapsContainer } from './shortsApi';
+import type { HivePost } from './hiveApi';
+import type { ShortsPagination, ShortsPageStatus } from './shortsPagination';
 
 interface FeedCacheData {
   snaps: HivePost[];
-  containers: PeakSnapsContainer[];
+  progress: ShortsPagination;
+  status: ShortsPageStatus;
   discussionMap: Record<string, HivePost>;
   timestamp: number;
-  tag: string;
 }
 
 interface RepliesCacheData {
@@ -14,15 +14,18 @@ interface RepliesCacheData {
   timestamp: number;
 }
 
-const FEED_CACHE_KEY = 'nebulosa_shorts_feed_cache';
+// A v1 cache inferred its cursor from the displayed posts, so empty and
+// truncated containers could not be restored faithfully.
+const FEED_CACHE_KEY = 'nebulosa_shorts_feed_cache_v2';
+const LEGACY_FEED_CACHE_KEY = 'nebulosa_shorts_feed_cache';
+const MAX_PERSISTED_SNAPS = 100;
 const REPLIES_CACHE_PREFIX = 'nebulosa_shorts_replies_';
 const FEED_CACHE_DURATION = 1000 * 60 * 10; // 10 minutes
 const REPLIES_CACHE_DURATION = 1000 * 60 * 5; // 5 minutes
-const MAX_MEMORY_FEEDS = 5;
 const MAX_CACHED_REPLY_ACCOUNTS = 5;
 
 // In-memory cache for fastest synchronous access
-let memoryFeedCache: Record<string, FeedCacheData> = {};
+let memoryFeedCache: FeedCacheData | null = null;
 let memoryRepliesCache: Record<string, RepliesCacheData> = {};
 
 function safeSessionGet(key: string): string | null {
@@ -63,89 +66,50 @@ function trimOldest<T extends { timestamp: number }>(cache: Record<string, T>, l
 
 // ================= SHORTS FEED CACHE =================
 
-export const getCachedShortsFeed = (tag: string = ''): FeedCacheData | null => {
-  const normTag = tag.trim().toLowerCase();
+export const getCachedShortsFeed = (): FeedCacheData | null => {
+  if (memoryFeedCache && Date.now() - memoryFeedCache.timestamp < FEED_CACHE_DURATION) return memoryFeedCache;
+  memoryFeedCache = null;
 
-  // 1. Check memory cache first
-  const mem = memoryFeedCache[normTag];
-  if (mem && Date.now() - mem.timestamp < FEED_CACHE_DURATION) {
-    delete memoryFeedCache[normTag];
-    memoryFeedCache[normTag] = mem;
-    return mem;
-  }
-  if (mem) delete memoryFeedCache[normTag];
-
-  // 2. Fallback to sessionStorage
-  if (!normTag) {
-    const raw = safeSessionGet(FEED_CACHE_KEY);
-    if (raw) {
-      try {
-        const parsed: FeedCacheData = JSON.parse(raw);
-        if (Date.now() - parsed.timestamp < FEED_CACHE_DURATION && parsed.snaps?.length > 0) {
-          // Older sessions persisted the full container discussion (potentially
-          // thousands of comments). Keep only the feed needed for instant paint.
-          parsed.discussionMap = {};
-          memoryFeedCache[normTag] = parsed;
-          safeSessionSet(FEED_CACHE_KEY, JSON.stringify({ ...parsed, snaps: parsed.snaps.slice(0, 100) }));
-          trimOldest(memoryFeedCache, MAX_MEMORY_FEEDS);
-          return parsed;
-        }
-      } catch {
-        safeSessionRemove(FEED_CACHE_KEY);
-      }
+  safeSessionRemove(LEGACY_FEED_CACHE_KEY);
+  const raw = safeSessionGet(FEED_CACHE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed: FeedCacheData = JSON.parse(raw);
+    if (Date.now() - parsed.timestamp < FEED_CACHE_DURATION && Array.isArray(parsed.snaps) &&
+        Array.isArray(parsed.progress?.readCursors) && Array.isArray(parsed.progress?.containers) &&
+        Number.isInteger(parsed.progress?.nextIndex) && parsed.progress.nextIndex >= 0 &&
+        parsed.progress.nextIndex <= parsed.progress.containers.length &&
+        ['ready', 'manual', 'end'].includes(parsed.status)) {
+      parsed.discussionMap = {};
+      memoryFeedCache = parsed;
+      return parsed;
     }
+  } catch {
+    // Ignore unreadable caches.
   }
-
+  safeSessionRemove(FEED_CACHE_KEY);
   return null;
 };
 
 export const setCachedShortsFeed = (
   snaps: HivePost[],
-  containers: PeakSnapsContainer[],
-  discussionMap: Record<string, HivePost> = {},
-  tag: string = ''
+  progress: ShortsPagination,
+  status: ShortsPageStatus,
+  discussionMap: Record<string, HivePost>,
+  replacePersisted = false
 ): void => {
-  const normTag = tag.trim().toLowerCase();
-  const data: FeedCacheData = {
-    snaps,
-    containers,
-    discussionMap,
-    timestamp: Date.now(),
-    tag: normTag
-  };
+  const data: FeedCacheData = { snaps, progress, status, discussionMap, timestamp: Date.now() };
+  memoryFeedCache = data;
 
-  memoryFeedCache[normTag] = data;
-  trimOldest(memoryFeedCache, MAX_MEMORY_FEEDS);
-
-  // Persist default feed (no tag) in sessionStorage
-  if (!normTag && snaps.length > 0) {
-    try {
-      // Limit snaps saved to session storage to avoid storage quota errors
-      const trimmedSnaps = snaps.slice(0, 100);
-      safeSessionSet(
-        FEED_CACHE_KEY,
-        JSON.stringify({
-          ...data,
-          snaps: trimmedSnaps,
-          // Discussions are fetched only when opened; don't serialize the whole
-          // container tree into sessionStorage.
-          discussionMap: {}
-        })
-      );
-    } catch {
-      // Ignore serialization or quota issues
-    }
+  if (replacePersisted) safeSessionRemove(FEED_CACHE_KEY);
+  // Retain the last lossless, explicitly scanned snapshot. A 100-post
+  // preview paired with a cursor past those posts would silently bury them.
+  if (status === 'retry' || snaps.length > MAX_PERSISTED_SNAPS) return;
+  try {
+    safeSessionSet(FEED_CACHE_KEY, JSON.stringify({ ...data, discussionMap: {} }));
+  } catch {
+    // Ignore serialization or quota issues.
   }
-};
-
-// Backwards compatibility for existing imports
-export const getCachedShorts = (tag: string = ''): HivePost[] | null => {
-  const feed = getCachedShortsFeed(tag);
-  return feed ? feed.snaps : null;
-};
-
-export const setCachedShorts = (snaps: HivePost[], tag: string = ''): void => {
-  setCachedShortsFeed(snaps, [], {}, tag);
 };
 
 // ================= SHORTS REPLIES CACHE =================
@@ -220,9 +184,10 @@ export const setCachedReplies = (account: string, replies: HivePost[]): void => 
 // ================= CLEAR CACHE =================
 
 export const clearShortsCache = (): void => {
-  memoryFeedCache = {};
+  memoryFeedCache = null;
   memoryRepliesCache = {};
   safeSessionRemove(FEED_CACHE_KEY);
+  safeSessionRemove(LEGACY_FEED_CACHE_KEY);
   try {
     const keys: string[] = [];
     for (let i = 0; i < sessionStorage.length; i++) {
