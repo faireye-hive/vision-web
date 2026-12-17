@@ -251,7 +251,7 @@ export class KeychainService {
     parentPermlink: string,
     body: string,
     title: string = ''
-  ): Promise<KeychainResponse> {
+  ): Promise<KeychainResponse & { permlink?: string }> {
     if (this.isDemoSession()) return this.demoReadOnlyResponse();
     const permlink = `re-${parentAuthor.replace(/[^a-z0-9]/g, '')}-${Date.now()}`;
     const jsonMetadata = JSON.stringify({
@@ -259,26 +259,29 @@ export class KeychainService {
       format: 'markdown'
     });
 
-    if (!this.isInstalled() || !window.hive_keychain?.requestPost) return this.unavailableResponse();
+    const keychain = typeof window === 'undefined' ? undefined : window.hive_keychain;
+    if (!keychain?.requestPost) return this.unavailableResponse();
+    const requestPost = keychain.requestPost;
 
     return new Promise((resolve) => {
-      window.hive_keychain!.requestPost!(
-        username,
-        title,
-        body,
-        parentPermlink,
-        parentAuthor,
-        jsonMetadata,
-        permlink,
-        '',
-        (response) => {
-          if (response.success) {
-            invalidateAccountContentCache(username);
-            if (parentAuthor) invalidateAccountContentCache(parentAuthor);
+      try {
+        requestPost.call(
+          keychain, username, title, body, parentPermlink, parentAuthor, jsonMetadata, permlink, '',
+          response => {
+            if (!response || typeof response.success !== 'boolean') {
+              resolve({ success: false, error: 'Keychain did not confirm the reply. Check the discussion before trying again.' });
+            } else if (response.success) {
+              invalidateAccountContentCache(username);
+              if (parentAuthor) invalidateAccountContentCache(parentAuthor);
+              resolve({ ...response, permlink });
+            } else {
+              resolve(response);
+            }
           }
-          resolve(response);
-        }
-      );
+        );
+      } catch {
+        resolve({ success: false, error: 'Hive Keychain could not complete the request. Check the discussion before trying again.' });
+      }
     });
   }
 

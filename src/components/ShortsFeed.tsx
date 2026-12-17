@@ -681,8 +681,8 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
         composerText.trim()
       );
 
-      if (response.success) {
-        const newSnapPermlink = `re-peaksnaps-${Date.now()}`;
+      if (response.success && response.permlink) {
+        const newSnapPermlink = response.permlink;
         const newOptimisticSnap: HivePost = {
           post_id: Date.now(),
           author: currentUser.username,
@@ -718,7 +718,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
         setTimeout(() => setPostSuccessMessage(null), 5000);
         return true;
       } else {
-        setPostErrorMessage(response.message || 'Failed to broadcast snap via Keychain.');
+        setPostErrorMessage(response.message || response.error || 'Could not verify the published snap. Refresh before trying again.');
         return false;
       }
     } catch (err: any) {

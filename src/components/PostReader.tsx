@@ -1,3 +1,5 @@
+import { MAX_PENDING_REPLY_BODY, discussionKey, forgetIndexedReplies, indexPostDiscussion, pendingRepliesFor, rememberAcceptedReply } from '../utils/postReaderDiscussion';
+import type { PendingPostReply } from '../utils/postReaderDiscussion';
 import { NsfwAuthor, NsfwGate, PostNsfwGate, usePostNsfw } from './NsfwGate';
 import { handleImageFallback } from '../utils/imageFallback';
 import { useI18n } from '../i18n/I18nContext';
@@ -48,6 +50,8 @@ import {
 import {
   HivePost,
   getDiscussion,
+  IncompleteDiscussionError,
+  invalidateDiscussionCache,
   getHiveAvatarUrl,
   getPost,
   getPostSnippet,
@@ -362,6 +366,8 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
   const { locale } = useI18n();
   const [discussion, setDiscussion] = useState<Record<string, HivePost>>({});
   const [loadingDiscussion, setLoadingDiscussion] = useState(true);
+  const [discussionStatus, setDiscussionStatus] = useState<'ready' | 'partial' | 'error'>('ready');
+  const [pendingReplies, setPendingReplies] = useState(() => pendingRepliesFor(post, currentUser?.username));
   const [copied, setCopied] = useState(false);
   const [showVoters, setShowVoters] = useState(false);
   const [pendingExternalLink, setPendingExternalLink] = useState<string | null>(null);
@@ -1385,28 +1391,64 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
     }
   };
 
-  // Discussion is loaded without an observer. Hivemind drops the thread for
-  // some accounts when that argument is set. A generation counter drops
-  // responses from a post the reader has already left.
   const discussionGen = useRef(0);
-  const fetchDiscussion = useCallback((forceRefresh = false) => {
+  const readerMounted = useRef(false);
+  useEffect(() => {
+    readerMounted.current = true;
+    return () => { readerMounted.current = false; };
+  }, []);
+  const expectedChildren = Math.max(post.children || 0, currentPost.children || 0);
+  const viewer = currentUser?.username;
+  const fetchDiscussion = useCallback((forceRefresh = false, expectedReply?: { author: string; permlink: string }) => {
     const gen = ++discussionGen.current;
     setLoadingDiscussion(true);
-    getDiscussion(post.author, post.permlink, forceRefresh)
-      .then((data) => {
+    getDiscussion(post.author, post.permlink, forceRefresh, { expectedChildren, expectedReply })
+      .then(data => {
         if (gen !== discussionGen.current) return;
-        setDiscussion(data || {});
-        setLoadingDiscussion(false);
+        forgetIndexedReplies(data);
+        setPendingReplies(pendingRepliesFor(post, viewer));
+        setDiscussion(data);
+        setDiscussionStatus('ready');
       })
-      .catch(() => {
+      .catch(error => {
         if (gen !== discussionGen.current) return;
-        setLoadingDiscussion(false);
+        if (error instanceof IncompleteDiscussionError) {
+          forgetIndexedReplies(error.partial);
+          setPendingReplies(pendingRepliesFor(post, viewer));
+          setDiscussion(previous => ({ ...previous, ...error.partial }));
+          setDiscussionStatus(Object.keys(error.partial).length > 0 ? 'partial' : 'error');
+        } else {
+          setDiscussionStatus('error');
+        }
+      })
+      .finally(() => {
+        if (gen === discussionGen.current) setLoadingDiscussion(false);
       });
-  }, [post.author, post.permlink]);
+  }, [post.author, post.permlink, expectedChildren, viewer]);
 
   useEffect(() => {
-    fetchDiscussion(false);
+    const pending = pendingRepliesFor(post, viewer);
+    setPendingReplies(pending);
+    fetchDiscussion(Boolean(pending.length), pending[0]);
+    return () => { discussionGen.current++; };
   }, [fetchDiscussion]);
+
+  const onReplyAccepted = (parent: HivePost, permlink: string, body: string) => {
+    if (!viewer) return;
+    const reply: PendingPostReply = {
+      root: discussionKey(post), author: viewer.toLowerCase(), permlink,
+      parent_author: parent.author, parent_permlink: parent.permlink,
+      body: body.length > MAX_PENDING_REPLY_BODY ? 'This reply is too long to preview before indexing.' : body,
+      category: parent.category || post.category, acceptedAt: Date.now(),
+    };
+    rememberAcceptedReply(reply);
+    invalidateDiscussionCache(post.author, post.permlink);
+    if (discussionKey(parent) !== discussionKey(post)) invalidateDiscussionCache(parent.author, parent.permlink);
+    if (readerMounted.current) {
+      setPendingReplies(pendingRepliesFor(post, viewer));
+      fetchDiscussion(true, reply);
+    }
+  };
 
   // Check if current user has already voted
   useEffect(() => {
@@ -1505,10 +1547,10 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
         publishedBody
       );
 
-      if (res.success) {
+      if (res.success && res.permlink) {
+        onReplyAccepted(post, res.permlink, publishedBody);
         setCommentSuccess(true);
         setTimeout(() => setCommentSuccess(false), 4000);
-        fetchDiscussion(true);
         return true;
       } else {
         alert(res.message || 'Could not post comment via Keychain');
@@ -1607,31 +1649,30 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
     }
   };
 
-  const comments = useMemo((): HivePost[] => {
-    const key = `${post.author}/${post.permlink}`;
-    const root = discussion[key] || post;
-    let list: HivePost[] = [];
-    if (root.replies && root.replies.length > 0) {
-      list = root.replies
-        .map((replyKey) => discussion[replyKey])
-        .filter((p): p is HivePost => !!p);
-    } else {
-      list = Object.values(discussion).filter(
-        item => item.parent_author === post.author && item.parent_permlink === post.permlink
-      );
-    }
-    return list.filter(p => !isAuthorHidden(p.author));
-  }, [discussion, post, isAuthorHidden]);
+  const replyTree = useMemo(() => indexPostDiscussion(currentPost, discussion, pendingReplies,
+    reply => isAuthorHidden(reply.author) || reply.stats?.hide === true),
+  [currentPost, discussion, pendingReplies, isAuthorHidden]);
+  const sortedComments = useMemo(() => sortThreadReplies(replyTree.visibleChildren.get(discussionKey(post)) ?? [], commentSort),
+    [replyTree, post.author, post.permlink, commentSort]);
+  const totalCommentsCount = Math.max(expectedChildren, replyTree.reportedCount, replyTree.indexedCount + replyTree.pendingCount);
+  const missingReplies = Math.max(0, totalCommentsCount - replyTree.indexedCount - replyTree.pendingCount);
+  const pendingKey = replyTree.firstPending && discussionKey(replyTree.firstPending);
+  const pendingAttempts = useRef({ key: '', count: 0 });
 
-  const sortedComments = useMemo(() => [...comments].sort((a, b) => {
-    const difference = getCommentTimestamp(a.created) - getCommentTimestamp(b.created);
-    return commentSort === 'newest' ? -difference : difference;
-  }), [comments, commentSort]);
-  const totalCommentsCount = useMemo(() => {
-    const key = `${post.author}/${post.permlink}`;
-    const discussionComments = Object.keys(discussion).filter(k => k !== key).length;
-    return Math.max(post.children || 0, discussionComments);
-  }, [post.children, post.author, post.permlink, discussion]);
+  useEffect(() => {
+    const reply = replyTree.firstPending;
+    if (!reply || !pendingKey || loadingDiscussion) return;
+    if (pendingAttempts.current.key !== pendingKey) pendingAttempts.current = { key: pendingKey, count: 0 };
+    const count = pendingAttempts.current.count;
+    if (count >= 2) return;
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState === 'hidden') return;
+      pendingAttempts.current.count++;
+      fetchDiscussion(true, reply);
+    }, count === 0 ? 2_000 : 6_000);
+    return () => window.clearTimeout(timer);
+  }, [pendingKey, loadingDiscussion, fetchDiscussion]);
+
   const totalVotesCount = (post.stats?.total_votes || post.active_votes?.length || 0) + (hasVoted ? 1 : 0);
   const canManageAuthor = !currentUser || currentUser.username.toLowerCase() !== post.author.toLowerCase();
   const authorFollowing = isFollowing(post.author);
@@ -2159,6 +2200,14 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
               {loadingDiscussion && (
                 <span className="text-[11px] text-slate-400 dark:text-slate-500 animate-pulse">Loading…</span>
               )}
+              <button
+                type="button"
+                onClick={() => fetchDiscussion(true, replyTree.firstPending)}
+                disabled={loadingDiscussion}
+                className="min-h-10 rounded-lg px-2 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-60 dark:text-blue-300 dark:hover:bg-blue-950/50 sm:min-h-8"
+              >
+                Refresh comments
+              </button>
               <label className="relative flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-slate-500 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
                 <Clock className="h-3.5 w-3.5 shrink-0" />
                 <select
@@ -2305,8 +2354,26 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
           {commentSuccess && (
             <div className="flex items-center gap-2 rounded-xl bg-emerald-50 p-2.5 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
               <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Comment published successfully to the Hive blockchain!</span>
+              <span>Hive Keychain accepted your reply.</span>
             </div>
+          )}
+
+          {replyTree.pendingCount > 0 && (
+            <p role="status" className="text-xs text-slate-600 dark:text-slate-300">
+              Waiting for Hive nodes to index your reply.
+            </p>
+          )}
+          {replyTree.hiddenCount > 0 && (
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {replyTree.hiddenCount} {replyTree.hiddenCount === 1 ? 'comment hidden' : 'comments hidden'} by moderation settings.
+            </p>
+          )}
+          {!loadingDiscussion && (discussionStatus !== 'ready' || missingReplies > 0) && (
+            <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+              {discussionStatus === 'error'
+                ? 'Could not load comments from the Hive nodes. Try refreshing.'
+                : 'Some comments are not available from the Hive nodes yet. Try refreshing.'}
+            </p>
           )}
 
           {/* Comment List */}
@@ -2314,9 +2381,9 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
             <div className="space-y-0" onClick={handleContentLink} onAuxClick={handleContentAuxClick}>
               {sortedComments.map((comment) => (
                 <CommentThreadItem
-                  key={comment.post_id || `${comment.author}/${comment.permlink}`}
+                  key={discussionKey(comment)}
                   comment={comment}
-                  discussion={discussion}
+                  tree={replyTree}
                   postAuthor={post.author}
                   commentTargetLanguage={commentTargetLanguage}
                   sortOrder={commentSort}
@@ -2325,7 +2392,7 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
                   onSelectPost={onSelectPost}
                   currentUser={currentUser}
                   onRequireLogin={onRequireLogin}
-                  onRefreshDiscussion={() => fetchDiscussion(true)}
+                  onReplyAccepted={onReplyAccepted}
                   onToggleFollowAuthor={handleToggleFollowAuthor}
                   onToggleMuteAuthor={handleToggleMuteAuthor}
                   isUserFollowing={isFollowing}
@@ -2335,7 +2402,10 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
             </div>
           ) : (
             <div className="p-8 rounded-2xl bg-gray-50/60 dark:bg-slate-800/40 text-center text-xs text-gray-400 dark:text-slate-500 border border-gray-100 dark:border-slate-800">
-              {loadingDiscussion ? 'Syncing comments from Hive...' : 'No comments yet on this post.'}
+              {loadingDiscussion ? 'Syncing comments from Hive…'
+                : discussionStatus !== 'ready' || missingReplies > 0 || replyTree.hiddenCount > 0
+                  ? 'No comments to display.'
+                  : 'No comments yet on this post.'}
             </div>
           )}
         </section>
@@ -2925,9 +2995,16 @@ const PostReaderContent: React.FC<PostReaderContentProps> = ({
   );
 };
 
+function sortThreadReplies(replies: HivePost[], order: 'newest' | 'oldest'): HivePost[] {
+  return [...replies].sort((a, b) => {
+    const difference = getCommentTimestamp(a.created) - getCommentTimestamp(b.created);
+    return order === 'newest' ? -difference : difference;
+  });
+}
+
 interface CommentThreadItemProps {
   comment: HivePost;
-  discussion: Record<string, HivePost>;
+  tree: ReturnType<typeof indexPostDiscussion>;
   postAuthor: string;
   commentTargetLanguage: string;
   sortOrder: 'newest' | 'oldest';
@@ -2936,7 +3013,7 @@ interface CommentThreadItemProps {
   onSelectPost?: (post: HivePost) => void;
   currentUser: CurrentUser | null;
   onRequireLogin?: () => void;
-  onRefreshDiscussion: () => void;
+  onReplyAccepted: (parent: HivePost, permlink: string, body: string) => void;
   onToggleFollowAuthor?: (author: string) => void;
   onToggleMuteAuthor?: (author: string) => void;
   isUserFollowing?: (author: string) => boolean;
@@ -2945,7 +3022,7 @@ interface CommentThreadItemProps {
 
 const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
   comment,
-  discussion,
+  tree,
   postAuthor,
   commentTargetLanguage,
   sortOrder,
@@ -2954,7 +3031,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
   onSelectPost,
   currentUser,
   onRequireLogin,
-  onRefreshDiscussion,
+  onReplyAccepted,
   onToggleFollowAuthor,
   onToggleMuteAuthor,
   isUserFollowing,
@@ -3033,23 +3110,12 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
   const authorFollowing = isUserFollowing?.(comment.author) ?? false;
   const authorMuted = isAuthorMuted?.(comment.author) ?? false;
 
-  // Child replies from discussion map
-  const childReplies = useMemo(() => {
-    const keys = comment.replies || [];
-    let directReplies = keys.map(k => discussion[k]).filter((c): c is HivePost => !!c);
-    if (directReplies.length === 0) {
-      directReplies = Object.values(discussion).filter(
-        item => item.parent_author === comment.author && item.parent_permlink === comment.permlink
-      );
-    }
-    const visibleReplies = isAuthorMuted
-      ? directReplies.filter(c => !isAuthorMuted(c.author))
-      : directReplies;
-    return visibleReplies.sort((a, b) => {
-      const difference = getCommentTimestamp(a.created) - getCommentTimestamp(b.created);
-      return sortOrder === 'newest' ? -difference : difference;
-    });
-  }, [comment.author, comment.permlink, comment.replies, discussion, isAuthorMuted, sortOrder]);
+  const commentKey = discussionKey(comment);
+  const pendingConfirmation = tree.pendingKeys.has(commentKey);
+  const childReplies = useMemo(() => sortThreadReplies(tree.visibleChildren.get(commentKey) ?? [], sortOrder),
+    [tree, commentKey, sortOrder]);
+  // Bound inline nesting while keeping newly posted replies visible on narrow screens.
+  const canExpandInline = depth < 6;
 
   const totalVotes = Math.max(0, (comment.stats?.total_votes || comment.active_votes?.length || 0) + voteCountDelta);
   // Handle vote on comment via Keychain
@@ -3079,7 +3145,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
   // Handle in-line reply to this comment via Keychain
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyText.trim()) return;
+    if (!replyText.trim() || isReplying || pendingConfirmation) return;
     if (!currentUser) {
       if (onRequireLogin) onRequireLogin();
       else alert('Please connect Hive Keychain to reply.');
@@ -3087,22 +3153,19 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
     }
 
     setIsReplying(true);
+    const body = replyText.trim();
     try {
-      const res = await KeychainService.postComment(
-        currentUser.username,
-        comment.author,
-        comment.permlink,
-        replyText.trim()
-      );
+      const res = await KeychainService.postComment(currentUser.username, comment.author, comment.permlink, body);
 
-      if (res.success) {
+      if (res.success && res.permlink) {
+        onReplyAccepted(comment, res.permlink, body);
+        setIsExpanded(true);
         setReplySuccess(true);
         setReplyText('');
         setTimeout(() => {
           setReplySuccess(false);
           setShowReplyBox(false);
         }, 1500);
-        onRefreshDiscussion();
       } else {
         alert(res.message || res.error || 'Failed to post reply via Keychain.');
       }
@@ -3113,25 +3176,13 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
     }
   };
 
-  // On mobile for subcomments with replies, tapping the comment body/card (outside buttons) opens the comment discussion
-  const handleCardClick = (e: React.MouseEvent) => {
-    if (window.innerWidth < 640 && depth >= 1 && childReplies.length > 0 && onSelectPost) {
-      const target = e.target as HTMLElement;
-      if (target.closest('button') || target.closest('a') || target.closest('textarea') || target.closest('input')) {
-        return;
-      }
-      onSelectPost(comment);
-    }
-  };
-
   return (
     <div
-      onClick={handleCardClick}
       className={`min-w-0 transition-colors ${
         depth === 0
           ? 'border-b border-slate-100 py-3 first:pt-1 last:border-b-0 dark:border-slate-800'
           : 'rounded-lg bg-slate-50/70 px-2.5 py-2.5 sm:px-3 dark:bg-slate-800/40'
-      } ${depth >= 1 && childReplies.length > 0 ? 'sm:cursor-default cursor-pointer' : ''}`}
+      }`}
     >
       <div className="mb-1.5 flex min-w-0 items-center gap-1.5 max-[359px]:gap-1 sm:flex-wrap sm:gap-x-2 sm:gap-y-1">
         <button
@@ -3165,6 +3216,11 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
             <span title="Reply" className="shrink-0 rounded-md bg-slate-200/60 px-1 py-0.5 text-[10px] font-medium leading-none text-slate-600 max-[359px]:px-0.5 sm:px-1.5 dark:bg-slate-700/60 dark:text-slate-300">
               <CornerDownRight aria-hidden="true" className="size-3 min-[360px]:hidden" />
               <span className="max-[359px]:sr-only">Reply</span>
+            </span>
+          )}
+          {pendingConfirmation && (
+            <span className="shrink-0 rounded bg-amber-50 px-1 text-[10px] text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+              Syncing
             </span>
           )}
           <time dateTime={comment.created} title={postDate.full} className="max-w-14 shrink-0 truncate text-[10px] text-slate-500 sm:max-w-none sm:text-[11px] dark:text-slate-400">
@@ -3257,7 +3313,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
         <button
           type="button"
           onClick={handleVote}
-          disabled={isVoting}
+          disabled={isVoting || pendingConfirmation}
           className={`flex items-center gap-1 transition cursor-pointer ${
             upvoted ? 'text-rose-600 dark:text-rose-400 font-bold' : 'hover:text-rose-600 dark:hover:text-rose-400'
           }`}
@@ -3274,6 +3330,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
         {/* Reply toggle */}
         <button
           type="button"
+          disabled={pendingConfirmation}
           onClick={() => setShowReplyBox(!showReplyBox)}
           className="flex items-center gap-1 font-semibold text-gray-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
           title="Write a reply to this comment"
@@ -3302,35 +3359,19 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
           <span>{translatedCommentBody ? 'Original' : 'Translate'}</span>
         </button>
 
-        {/* Child replies action */}
         {childReplies.length > 0 && (
-          <>
-            {/* On mobile for depth >= 1, button navigates to comment page to avoid squished nesting */}
-            {depth >= 1 && (
-              <button
-                type="button"
-                onClick={() => onSelectPost && onSelectPost(comment)}
-                className="sm:hidden flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400 bg-blue-50/90 dark:bg-blue-950/70 hover:bg-blue-100 dark:hover:bg-blue-900/80 px-2 py-0.5 rounded-full transition cursor-pointer"
-                title="Open comment thread page"
-              >
-                <MessageSquare className="w-3 h-3 text-blue-500" />
-                <span>{childReplies.length} {childReplies.length === 1 ? 'reply' : 'replies'}</span>
-                <ArrowLeft className="w-3 h-3 rotate-180" />
-              </button>
-            )}
-
-            {/* Depth 0 on mobile + All depths on desktop keep the accordion toggle */}
-            <button
-              type="button"
-              onClick={() => setIsExpanded(!isExpanded)}
-              className={`${depth >= 1 ? 'hidden sm:flex' : 'flex'} items-center gap-1 font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 bg-blue-50/80 dark:bg-blue-950/60 hover:bg-blue-100/80 dark:hover:bg-blue-900/60 px-2 py-0.5 rounded-full transition cursor-pointer`}
-              title={isExpanded ? 'Hide replies' : 'Show replies'}
-            >
-              <MessageSquare className="w-3 h-3 text-blue-500" />
-              <span>{childReplies.length} {childReplies.length === 1 ? 'reply' : 'replies'}</span>
-              {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-            </button>
-          </>
+          <button
+            type="button"
+            onClick={() => canExpandInline ? setIsExpanded(!isExpanded) : onSelectPost?.(comment)}
+            disabled={!canExpandInline && !onSelectPost}
+            aria-expanded={canExpandInline ? isExpanded : undefined}
+            className="flex items-center gap-1 rounded-full bg-blue-50/80 px-2 py-0.5 font-semibold text-blue-600 hover:bg-blue-100/80 dark:bg-blue-950/60 dark:text-blue-400"
+            title={canExpandInline ? (isExpanded ? 'Hide replies' : 'Show replies') : 'Open comment thread page'}
+          >
+            <MessageSquare className="size-3 text-blue-500" />
+            <span>{childReplies.length} {childReplies.length === 1 ? 'reply' : 'replies'}</span>
+            {canExpandInline ? (isExpanded ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />) : <ArrowLeft className="size-3 rotate-180" />}
+          </button>
         )}
       </div>
 
@@ -3338,28 +3379,6 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
         <p role="status" className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
           {commentTranslationMessage}
         </p>
-      )}
-
-      {/* Mobile only: for subcomments (depth >= 1) with replies, full-width banner to open comment page */}
-      {depth >= 1 && childReplies.length > 0 && (
-        <div className="sm:hidden mt-2.5 pt-2 border-t border-blue-100/70 dark:border-blue-950/70">
-          <button
-            type="button"
-            onClick={() => onSelectPost && onSelectPost(comment)}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-blue-50/90 dark:bg-blue-950/70 hover:bg-blue-100 dark:hover:bg-blue-900/80 active:bg-blue-200/80 text-blue-700 dark:text-blue-300 font-bold text-xs transition cursor-pointer border border-blue-200/80 dark:border-blue-900/60 shadow-2xs group"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <MessageSquare className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0" />
-              <span className="truncate">
-                {childReplies.length} {childReplies.length === 1 ? 'reply' : 'replies'} • Open thread
-              </span>
-            </div>
-            <div className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 flex-shrink-0">
-              <span>View</span>
-              <ArrowLeft className="w-3.5 h-3.5 rotate-180 group-hover:translate-x-0.5 transition-transform" />
-            </div>
-          </button>
-        </div>
       )}
 
       {/* In-line Reply Box */}
@@ -3388,7 +3407,7 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
           {replySuccess && (
             <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 font-medium">
               <Check className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Reply published to the Hive blockchain!</span>
+              <span>Hive Keychain accepted your reply.</span>
             </div>
           )}
 
@@ -3405,61 +3424,29 @@ const CommentThreadItem: React.FC<CommentThreadItemProps> = ({
         </form>
       )}
 
-      {/* Recursive Child Replies Tree */}
-      {childReplies.length > 0 && (
-        <>
-          {/* Depth === 0: Render direct subcomments on both mobile and desktop when expanded */}
-          {depth === 0 && isExpanded && (
-            <div className="mt-2 space-y-1.5 border-s border-slate-200 ps-2 transition-colors sm:ps-3 dark:border-slate-700">
-              {childReplies.map((child) => (
-                <CommentThreadItem
-                  key={child.post_id || `${child.author}/${child.permlink}`}
-                  comment={child}
-                  discussion={discussion}
-                  postAuthor={postAuthor}
-                  commentTargetLanguage={commentTargetLanguage}
-                  sortOrder={sortOrder}
-                  depth={depth + 1}
-                  onSelectAuthor={onSelectAuthor}
-                  onSelectPost={onSelectPost}
-                  currentUser={currentUser}
-                  onRequireLogin={onRequireLogin}
-                  onRefreshDiscussion={onRefreshDiscussion}
-                  onToggleFollowAuthor={onToggleFollowAuthor}
-                  onToggleMuteAuthor={onToggleMuteAuthor}
-                  isUserFollowing={isUserFollowing}
-                  isAuthorMuted={isAuthorMuted}
-                />
-              ))}
-            </div>
-          )}
-
-          {/* Depth >= 1: Render deeper nested sub-subcomments ONLY on desktop when expanded */}
-          {depth >= 1 && isExpanded && (
-            <div className="hidden sm:block mt-2 space-y-1.5 border-l border-slate-200 pl-3 dark:border-slate-700">
-              {childReplies.map((child) => (
-                <CommentThreadItem
-                  key={child.post_id || `${child.author}/${child.permlink}`}
-                  comment={child}
-                  discussion={discussion}
-                  postAuthor={postAuthor}
-                  commentTargetLanguage={commentTargetLanguage}
-                  sortOrder={sortOrder}
-                  depth={depth + 1}
-                  onSelectAuthor={onSelectAuthor}
-                  onSelectPost={onSelectPost}
-                  currentUser={currentUser}
-                  onRequireLogin={onRequireLogin}
-                  onRefreshDiscussion={onRefreshDiscussion}
-                  onToggleFollowAuthor={onToggleFollowAuthor}
-                  onToggleMuteAuthor={onToggleMuteAuthor}
-                  isUserFollowing={isUserFollowing}
-                  isAuthorMuted={isAuthorMuted}
-                />
-              ))}
-            </div>
-          )}
-        </>
+      {childReplies.length > 0 && isExpanded && canExpandInline && (
+        <div className={`mt-2 space-y-1.5 border-s border-slate-200 dark:border-slate-700 ${depth < 2 ? 'ps-1.5 sm:ps-3' : 'ps-1'}`}>
+          {childReplies.map(child => (
+            <CommentThreadItem
+              key={discussionKey(child)}
+              comment={child}
+              tree={tree}
+              postAuthor={postAuthor}
+              commentTargetLanguage={commentTargetLanguage}
+              sortOrder={sortOrder}
+              depth={depth + 1}
+              onSelectAuthor={onSelectAuthor}
+              onSelectPost={onSelectPost}
+              currentUser={currentUser}
+              onRequireLogin={onRequireLogin}
+              onReplyAccepted={onReplyAccepted}
+              onToggleFollowAuthor={onToggleFollowAuthor}
+              onToggleMuteAuthor={onToggleMuteAuthor}
+              isUserFollowing={isUserFollowing}
+              isAuthorMuted={isAuthorMuted}
+            />
+          ))}
+        </div>
       )}
       <VoteWeightDialog
         open={voteOpen}

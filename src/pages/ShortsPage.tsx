@@ -1,9 +1,11 @@
-import React, { useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
+import { useLocation } from 'react-router-dom';
 import { HivePost } from '../services/hiveApi';
 import { ShortsFeed } from '../components/ShortsFeed';
 import { ShortDetailView } from '../components/ShortDetailView';
 import { useAuth } from '../context/AuthContext';
 import { useNavigation } from '../context/NavigationContext';
+import { readPublishedShortReplies, rememberPublishedShortReply, storePublishedShortReply } from '../utils/shortsReplies';
 import { ShortsSource } from '../hooks/useShortsWordFilter';
 
 const SCROLL_KEY = 'nebulosa_shorts_scroll';
@@ -73,10 +75,28 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({
   onSourceChange
 }) => {
   const { currentUser } = useAuth();
-  const { handleSelectAuthor, selectedPost, handleClosePost } = useNavigation();
+  const { handleSelectAuthor, selectedPost: remoteSelection, handleClosePost } = useNavigation();
+  const { pathname } = useLocation();
   const feedContainerRef = useRef<HTMLDivElement>(null);
   const holdScrollRef = useRef(false);
   const [discussionMap, setDiscussionMap] = React.useState<Record<string, HivePost>>({});
+  const [memoryReplies, setRecentReplies] = React.useState<HivePost[]>([]);
+  const viewer = currentUser?.username;
+  const reloadedReplies = useMemo(() => readPublishedShortReplies(viewer), [viewer]);
+  const recentReplies = useMemo(() =>
+    memoryReplies.filter(reply => reply.author === viewer).reduce(rememberPublishedShortReply, reloadedReplies),
+    [memoryReplies, reloadedReplies, viewer]
+  );
+  const isMatchingThread = (post: HivePost) => pathname === `/shorts/@${post.author}/${post.permlink}`;
+  const selectedPost = remoteSelection && (!pathname.startsWith('/shorts/@') || isMatchingThread(remoteSelection))
+    ? remoteSelection : recentReplies.find(isMatchingThread);
+  const rememberReply = useCallback((reply: HivePost) => {
+    storePublishedShortReply(reply);
+    setRecentReplies(previous => rememberPublishedShortReply(previous, reply));
+  }, []);
+  const updateDiscussionMap = useCallback((newMap: Record<string, HivePost>) => {
+    setDiscussionMap(previous => ({ ...previous, ...newMap }));
+  }, []);
   const snapKey = selectedPost ? `${selectedPost.author}/${selectedPost.permlink}` : '';
 
   // Cache selectedPost into discussionMap so child comments can navigate back to it
@@ -145,9 +165,12 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({
       {/* Keep the feed mounted while its thread is open so its data and card state stay warm. */}
       {selectedPost && (
         <ShortDetailView
+          key={snapKey}
           snap={selectedPost}
           initialDiscussionMap={discussionMap}
-          onUpdateDiscussionMap={(newMap) => setDiscussionMap((prev) => ({ ...prev, ...newMap }))}
+          onUpdateDiscussionMap={updateDiscussionMap}
+          recentReplies={recentReplies}
+          onReplyPublished={rememberReply}
           currentUser={currentUser}
           onBack={handleClosePost}
           onSelectAuthor={handleSelectAuthor}

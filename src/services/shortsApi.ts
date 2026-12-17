@@ -16,6 +16,7 @@ export { getCleanSnapText, getCleanSnapTextLength } from '../utils/snapText';
 
 import { hiveRpcCall, HivePost, getDiscussion, getAccountPosts, getFollowedCommentsFeed, getMutedAccounts, getActiveNode, NON_POST_PERMLINKS } from './hiveApi';
 import { fetchWithCache, apiCache, CACHE_TTL } from './apiCache';
+import { IncompleteDiscussionError } from './discussion';
 import {
   extract3SpeakVideoIds,
   extract3SpeakThumbnailFromHive,
@@ -203,7 +204,8 @@ export async function loadRepliesToAccount(
     const batch = snapsWithReplies.slice(i, i + discussionBatchSize);
     const results = await Promise.all(batch.map(async (snap) => ({
       snap,
-      discussion: await getDiscussion(snap.author, snap.permlink, forceRefresh).catch(() => ({} as Record<string, HivePost>))
+      discussion: await getDiscussion(snap.author, snap.permlink, forceRefresh, { expectedChildren: snap.children })
+        .catch((error: unknown) => error instanceof IncompleteDiscussionError ? error.partial : ({} as Record<string, HivePost>))
     })));
     discussionResults.push(...results);
   }
