@@ -30,7 +30,7 @@ function LanguageChoices({ onSelect }: { onSelect?: (locale: UiLocale) => void }
               }`}
             >
               {selected && <Check className="h-3 w-3 shrink-0" />}
-              <span>{item.native}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{item.native}</span>
             </button>
           );
         })}
@@ -69,16 +69,21 @@ export function UiLanguageButton() {
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: Event) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setOpen(false);
+        rootRef.current?.querySelector('button')?.focus();
+      }
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('focusin', onPointerDown);
     document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('focusin', onPointerDown);
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
@@ -88,22 +93,25 @@ export function UiLanguageButton() {
       <button
         id="ui-language-trigger"
         type="button"
-        aria-haspopup="menu"
+        aria-label={t('menu.languageHint')}
+        aria-controls={open ? 'ui-language-menu' : undefined}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         title={t('menu.languageHint')}
         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-blue-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-800 cursor-pointer"
       >
         <Languages className="h-3.5 w-3.5" />
-        <span className="hidden md:inline">{current?.native}</span>
+        <span className="hidden @min-[63rem]/shell:inline max-w-20 truncate">{current?.native}</span>
       </button>
       {open && (
         <div
           id="ui-language-menu"
-          role="menu"
-          className="absolute end-0 z-50 mt-2 w-64 max-w-[calc(100vw-1rem)] rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+          className="absolute end-0 z-50 mt-2 w-80 max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain max-w-[calc(100vw-8rem)] rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xl dark:border-slate-800 dark:bg-slate-900"
         >
-          <LanguageChoices onSelect={() => setOpen(false)} />
+          <LanguageChoices onSelect={() => {
+            setOpen(false);
+            rootRef.current?.querySelector('button')?.focus();
+          }} />
         </div>
       )}
     </div>

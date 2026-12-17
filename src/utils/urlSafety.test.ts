@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasUrlCredentials } from './urlSafety';
+import { getSafeProfileWebsite, hasUrlCredentials, isSafeContentLink } from './urlSafety';
 
 describe('credential-based domain disguises in user-posted links', () => {
   it.each([
@@ -32,5 +32,24 @@ describe('credential-based domain disguises in user-posted links', () => {
     '',
   ])('preserves ordinary URLs and @ outside the authority in %j', (url) => {
     expect(hasUrlCredentials(url)).toBe(false);
+  });
+});
+
+describe('profile links and Markdown anchors', () => {
+  it('normalizes a website without changing the visible destination', () => {
+    expect(getSafeProfileWebsite(' example.org/about ')?.href).toBe('https://example.org/about');
+    expect(getSafeProfileWebsite('http://example.org/@alice')?.href).toBe('http://example.org/@alice');
+    for (const value of [null, false, {}, ['example.org'], '/path', 'ftp://example.org', 'https://alice@example.org']) {
+      expect(getSafeProfileWebsite(value)).toBeNull();
+    }
+  });
+
+  it('keeps Hive routes, mentions and ordinary public links', () => {
+    for (const href of ['/@alice', '/post/@alice/title', '#heading', 'mailto:alice@example.org', 'https://example.org']) {
+      expect(isSafeContentLink(href)).toBe(true);
+    }
+    for (const href of ['', 'https://', 'file:///example.txt', 'https://alice@example.org/about']) {
+      expect(isSafeContentLink(href)).toBe(false);
+    }
   });
 });

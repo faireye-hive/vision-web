@@ -1,3 +1,4 @@
+import { getSafeProfileWebsite } from '../../../utils/urlSafety';
 import { PostNsfwGate } from '../../../components/NsfwGate';
 import React, { useState, useEffect } from 'react';
 import { 
@@ -39,7 +40,7 @@ import { getHiveAvatarUrl, getPostThumbnail, getPostSnippet, HivePost } from '..
 import { DEFAULT_PROFILE_STYLE } from '../profileStyleTypes';
 import { useNavigation } from '../../../context/NavigationContext';
 import { getSafeImageUrl } from '../../../utils/sanitize';
-import animeSceneryBg from '../../../assets/images/anime_scenery_background_1793208969751.jpg';
+import animeSceneryBg from '../../../assets/images/anime-scenery.webp';
 
 // Helper hook for responsive screen size
 const useIsMobile = () => {
@@ -106,6 +107,7 @@ export const AnimeLayout: React.FC<ThemeProps> = (props) => {
 
   const { openAuthorProfile, openCommunity } = useNavigation();
   const metaProfile = profile?.metadata?.profile || {};
+  const website = getSafeProfileWebsite(metaProfile?.website);
   const avatarUrl = getHiveAvatarUrl(account?.name || '', 'large');
   const customCover = metaProfile.cover_image ? getSafeImageUrl(metaProfile.cover_image, { width: 1600 }) : null;
   const rankInfo = getAnimeRank(reputation);
@@ -305,9 +307,9 @@ export const AnimeLayout: React.FC<ThemeProps> = (props) => {
                         {metaProfile.location}
                       </span>
                     )}
-                    {metaProfile.website && (
+                    {website && (
                       <a 
-                        href={metaProfile.website.startsWith('http') ? metaProfile.website : `https://${metaProfile.website}`} 
+                        href={website.href}
                         target="_blank" 
                         rel="noopener noreferrer" 
                         className="flex items-center gap-1 text-rose-400 hover:text-rose-300 transition-colors"

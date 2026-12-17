@@ -1,3 +1,4 @@
+import { getSafeProfileWebsite } from '../../../utils/urlSafety';
 import { PostNsfwGate } from '../../../components/NsfwGate';
 import { useContentFilter } from '../../../context/ContentFilterContext';
 import React, { useState, useEffect } from 'react';
@@ -98,6 +99,7 @@ export const PhotographerLayout: React.FC<ThemeProps> = (props) => {
 
   const { openAuthorProfile } = useNavigation();
   const metaProfile = profile?.metadata?.profile || {};
+  const website = getSafeProfileWebsite(metaProfile?.website);
   const avatarUrl = getHiveAvatarUrl(account?.name || '', 'large');
   const coverImage = metaProfile.cover_image ? getSafeImageUrl(metaProfile.cover_image, { width: 1600 }) : null;
 
@@ -730,16 +732,16 @@ export const PhotographerLayout: React.FC<ThemeProps> = (props) => {
                   <span>{metaProfile.location || "Global Light Atelier"}</span>
                 </div>
 
-                {metaProfile.website && (
+                {website && (
                   <div className="flex items-center gap-2.5">
                     <LinkIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                     <a 
-                      href={String(metaProfile.website).startsWith('http') ? String(metaProfile.website) : `https://${String(metaProfile.website)}`}
+                      href={website.href}
                       target="_blank" 
                       rel="noopener noreferrer"
                       className="text-emerald-600 dark:text-emerald-400 hover:underline truncate"
                     >
-                      {String(metaProfile.website).replace(/^https?:\/\//, '')}
+                      {website.host}{website.pathname === '/' ? '' : website.pathname}
                     </a>
                   </div>
                 )}

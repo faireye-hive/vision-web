@@ -1,7 +1,8 @@
 import { NsfwGate } from './NsfwGate';
 import { isNsfwContent } from '../utils/nsfw';
 import { handleImageFallback } from '../utils/imageFallback';
-import { resolveHiveAvatarUrl } from '../utils/hiveAvatar';
+import { getProxiedHiveAvatarUrl } from '../utils/hiveAvatar';
+import { getSafeImageUrl } from '../utils/imagePolicy';
 import React, { useState, useEffect } from 'react';
 import {
   Users,
@@ -106,8 +107,8 @@ export const CommunityInfoCard: React.FC<CommunityInfoCardProps> = ({
   }
 
   // Keep the cover neutral until the community image loads.
-  const coverUrl = `https://images.ecency.com/u/${community.name}/cover`;
-  const avatarUrl = resolveHiveAvatarUrl(community.avatar_url, community.name);
+  const coverUrl = getSafeImageUrl(`https://images.ecency.com/u/${encodeURIComponent(community.name)}/cover`, { width: 800 }) ?? undefined;
+  const avatarUrl = getProxiedHiveAvatarUrl(community.avatar_url, community.name);
 
   // Parse rules or guidelines from description or flag_text
   const rulesText = community.description || community.flag_text || '';

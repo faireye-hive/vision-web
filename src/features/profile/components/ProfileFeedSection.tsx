@@ -33,6 +33,7 @@ interface ProfileFeedSectionProps {
   comments: HivePost[];
   history: any[];
   loadingMore: boolean;
+  hasMore?: boolean;
   onLoadMore: () => void;
   selectedTag: string | null;
   onClearTagFilter: () => void;
@@ -51,6 +52,7 @@ export const ProfileFeedSection: React.FC<ProfileFeedSectionProps> = ({
   comments,
   history,
   loadingMore,
+  hasMore,
   onLoadMore,
   selectedTag,
   onClearTagFilter,
@@ -69,22 +71,9 @@ export const ProfileFeedSection: React.FC<ProfileFeedSectionProps> = ({
       ? 'bg-transparent border-2 border-gray-200 dark:border-slate-800'
       : 'bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 shadow-xs';
 
-  const displayedPosts = posts.filter((post) => {
-    if (selectedTag) {
-      const json = post.json_metadata;
-      let tags: string[] = [];
-      try {
-        const parsed = typeof json === 'string' ? JSON.parse(json) : json;
-        if (Array.isArray(parsed?.tags)) tags = parsed.tags;
-      } catch {
-        // Ignore
-      }
-      if (!tags.map((t) => t.toLowerCase()).includes(selectedTag.toLowerCase())) {
-        return false;
-      }
-    }
-    return true;
-  });
+  const displayedPosts = selectedTag ? posts.filter(post =>
+    extractPostTags(post).includes(selectedTag.toLowerCase())
+  ) : posts;
 
   // Grid container class based on postsLayout.feedView
   const feedContainerClass = {
@@ -206,7 +195,7 @@ export const ProfileFeedSection: React.FC<ProfileFeedSectionProps> = ({
                   style={{ backgroundColor: style.accentColor }}
                 >
                   #{selectedTag}
-                  <button type="button" onClick={onClearTagFilter} className="cursor-pointer">
+                  <button type="button" onClick={onClearTagFilter} aria-label="Clear tag filter" className="cursor-pointer">
                     <X className="w-3 h-3 hover:opacity-80" />
                   </button>
                 </span>
@@ -228,7 +217,7 @@ export const ProfileFeedSection: React.FC<ProfileFeedSectionProps> = ({
       </div>
 
       {/* Posts Tab */}
-      {activeTab === 'posts' && (
+      {(activeTab === 'blog' || activeTab === 'posts') && (
         <div className="space-y-4">
           {displayedPosts.length === 0 ? (
             <div className={`${cardStyleClass} ${roundedClass} p-12 text-center text-xs text-gray-500 dark:text-slate-400`}>
@@ -244,7 +233,7 @@ export const ProfileFeedSection: React.FC<ProfileFeedSectionProps> = ({
             </div>
           )}
 
-          {posts.length >= 20 && (
+          {hasMore && (
             <div className="pt-2 text-center">
               <button
                 type="button"
@@ -308,7 +297,7 @@ export const ProfileFeedSection: React.FC<ProfileFeedSectionProps> = ({
             ))
           )}
 
-          {comments.length >= 20 && (
+          {hasMore && (
             <div className="pt-2 text-center">
               <button
                 type="button"

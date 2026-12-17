@@ -1,3 +1,4 @@
+import { getSafeProfileWebsite } from '../../../utils/urlSafety';
 import React from 'react';
 import { MapPin, Link as LinkIcon, Calendar, Users } from 'lucide-react';
 import { HiveAccount } from '../../../services/hiveApi';
@@ -17,6 +18,7 @@ export const ProfileBioSection: React.FC<ProfileBioSectionProps> = ({
   profileStats,
   style
 }) => {
+  const website = getSafeProfileWebsite(metaProfile?.website);
   const roundedClass = BORDER_RADIUS_CLASSES[style.borderRadius];
   const smartColors = getSmartTextColors(style.textColor, style.textSecondaryColor, style.cardBackgroundColor);
 
@@ -75,9 +77,9 @@ export const ProfileBioSection: React.FC<ProfileBioSectionProps> = ({
           </span>
         )}
 
-        {metaProfile?.website && (
+        {website && (
           <a
-            href={metaProfile.website.startsWith('http') ? metaProfile.website : `https://${metaProfile.website}`}
+            href={website.href}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 hover:underline font-medium"
@@ -85,7 +87,7 @@ export const ProfileBioSection: React.FC<ProfileBioSectionProps> = ({
           >
             <LinkIcon className="w-3.5 h-3.5 flex-shrink-0" />
             <span className="truncate max-w-[200px]">
-              {String(metaProfile.website).replace(/^https?:\/\//, '')}
+              {website.host}{website.pathname === '/' ? '' : website.pathname}
             </span>
           </a>
         )}

@@ -77,6 +77,12 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
     };
   }, [isOpen]);
 
+  // Publishing disables the currently focused controls. Keep keyboard focus
+  // inside the dialog so Escape and focus wrapping still work during approval.
+  useEffect(() => {
+    if (isOpen && isSaving) closeRef.current?.focus();
+  }, [isOpen, isSaving]);
+
   const handleToggleTheme = () => {
     const next: ThemeMode = currentTheme === 'dark' ? 'light' : 'dark';
     setCurrentTheme(next);
@@ -126,7 +132,7 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="px-6 py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between bg-white/90 dark:bg-slate-900/90 backdrop-blur-md sticky top-0 z-10">
+        <div className="shrink-0 px-3 py-3 sm:px-6 sm:py-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between bg-white/90 dark:bg-slate-900/90 backdrop-blur-md sticky top-0 z-10">
           <div className="flex items-center gap-3">
             <div
               className="w-10 h-10 rounded-2xl flex items-center justify-center text-white shadow-lg rotate-3 group-hover:rotate-0 transition-transform duration-300"
@@ -136,7 +142,7 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
             </div>
             <div>
               <h2 id="profile-studio-title" className="text-lg font-bold text-gray-900 dark:text-white tracking-tight">Profile Studio</h2>
-              <p className="text-[11px] font-bold text-gray-400 uppercase tracking-widest">Your profile, your style</p>
+              <p className="hidden sm:block text-[11px] font-bold text-gray-400 uppercase tracking-widest">Your profile, your style</p>
             </div>
           </div>
 
@@ -167,10 +173,11 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
         </div>
 
         {/* Tab Switcher */}
-        <div className="px-6 pt-4 pb-2 border-b border-gray-100 dark:border-slate-800 flex gap-2">
+        <div className="shrink-0 px-3 sm:px-6 pt-3 pb-2 border-b border-gray-100 dark:border-slate-800 flex gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('themes')}
+            aria-pressed={activeTab === 'themes'}
             className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider transition-all ${
               activeTab === 'themes'
                 ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20'
@@ -178,11 +185,12 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
             }`}
           >
             <Palette className="w-4 h-4" />
-            <span>Theme Selection</span>
+            <span>Themes</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('profile')}
+            aria-pressed={activeTab === 'profile'}
             className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl font-black text-xs uppercase tracking-wider transition-all ${
               activeTab === 'profile'
                 ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20'
@@ -195,7 +203,7 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
         </div>
 
         {/* Drawer Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div key={activeTab} className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
           {activeTab === 'themes' ? (
             <>
               <div className="space-y-1">
@@ -218,6 +226,7 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
                       key={theme.id}
                       type="button"
                       aria-pressed={isSelected}
+                      disabled={isSaving}
                       onClick={() => applyThemeToProfile(theme)}
                       className={`group min-w-0 overflow-hidden rounded-2xl border text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 ${isSelected ? 'border-blue-500 ring-1 ring-blue-500 bg-blue-50/40 dark:bg-blue-950/30' : 'border-slate-200 bg-white hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-slate-500'}`}
                     >
@@ -253,12 +262,14 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
 
               {/* Display Name */}
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+                <label htmlFor="profile-edit-name" className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
                   <User className="w-3.5 h-3.5 text-blue-500" />
                   <span>Display Name</span>
                 </label>
                 <input
                   type="text"
+                  id="profile-edit-name"
+                  disabled={isSaving}
                   value={profileForm.name}
                   onChange={(e) => handleFormChange('name', e.target.value)}
                   placeholder="e.g. Satoshi Nakamoto"
@@ -268,12 +279,14 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
 
               {/* About / Bio */}
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+                <label htmlFor="profile-edit-about" className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5 text-blue-500" />
                   <span>About / Bio</span>
                 </label>
                 <textarea
                   rows={3}
+                  id="profile-edit-about"
+                  disabled={isSaving}
                   value={profileForm.about}
                   onChange={(e) => handleFormChange('about', e.target.value)}
                   placeholder="Tell the Hive community about yourself..."
@@ -283,12 +296,14 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
 
               {/* Profile Avatar Image URL */}
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+                <label htmlFor="profile-edit-profile_image" className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
                   <Image className="w-3.5 h-3.5 text-purple-500" />
                   <span>Profile Avatar URL</span>
                 </label>
                 <input
                   type="url"
+                  id="profile-edit-profile_image"
+                  disabled={isSaving}
                   value={profileForm.profile_image}
                   onChange={(e) => handleFormChange('profile_image', e.target.value)}
                   placeholder="https://example.com/avatar.jpg"
@@ -298,12 +313,14 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
 
               {/* Cover Banner Image URL */}
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+                <label htmlFor="profile-edit-cover_image" className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
                   <Image className="w-3.5 h-3.5 text-indigo-500" />
                   <span>Cover Banner URL</span>
                 </label>
                 <input
                   type="url"
+                  id="profile-edit-cover_image"
+                  disabled={isSaving}
                   value={profileForm.cover_image}
                   onChange={(e) => handleFormChange('cover_image', e.target.value)}
                   placeholder="https://example.com/cover.jpg"
@@ -313,12 +330,14 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
 
               {/* Website */}
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+                <label htmlFor="profile-edit-website" className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
                   <Globe className="w-3.5 h-3.5 text-emerald-500" />
                   <span>Website URL</span>
                 </label>
                 <input
                   type="url"
+                  id="profile-edit-website"
+                  disabled={isSaving}
                   value={profileForm.website}
                   onChange={(e) => handleFormChange('website', e.target.value)}
                   placeholder="https://mywebsite.com"
@@ -328,12 +347,14 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
 
               {/* Location */}
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
+                <label htmlFor="profile-edit-location" className="text-xs font-bold text-gray-700 dark:text-slate-300 flex items-center gap-1.5">
                   <MapPin className="w-3.5 h-3.5 text-rose-500" />
                   <span>Location</span>
                 </label>
                 <input
                   type="text"
+                  id="profile-edit-location"
+                  disabled={isSaving}
                   value={profileForm.location}
                   onChange={(e) => handleFormChange('location', e.target.value)}
                   placeholder="e.g. New York, USA"
@@ -345,13 +366,14 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
         </div>
 
         {/* Footer Actions */}
-        <div className="p-6 border-t border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 sticky bottom-0 space-y-3">
+        <div className="shrink-0 p-3 sm:p-6 border-t border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900 sticky bottom-0 space-y-3">
           <div className="flex items-center gap-3">
             {onSaveLocalDraft && (
               <button
                 type="button"
                 onClick={() => onSaveLocalDraft(profileForm)}
-                className="flex-1 bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-800 dark:text-slate-200 py-3.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                disabled={isSaving}
+                className="flex-1 disabled:opacity-50 bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-800 dark:text-slate-200 py-3.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
               >
                 <Save className="w-4 h-4" />
                 <span>Save draft</span>
@@ -367,7 +389,7 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
               {isSaving ? (
                 <>
                   <div className="w-4 h-4 border-[2px] border-white/30 border-t-white rounded-full animate-spin" />
-                  <span>Broadcasting to Hive...</span>
+                  <span>Publishing…</span>
                 </>
               ) : (
                 <>
@@ -378,13 +400,14 @@ export const ProfileCustomizerDrawer: React.FC<ProfileCustomizerDrawerProps> = (
             </button>
           </div>
 
-          <p className="text-[10px] text-gray-400 dark:text-slate-500 text-center font-bold">
-            Save draft keeps your theme on this device. Publish updates your public Hive profile.
+          <p className="text-[11px] leading-snug text-slate-600 dark:text-slate-300 text-center">
+            Draft saves the theme on this device only. Publishing requests two approvals: profile, then layout.
           </p>
           
           {saveMessage && (
             <div
-              className={`p-3.5 rounded-2xl text-xs font-bold text-center animate-in slide-in-from-bottom-2 ${
+              role={saveMessage.type === 'error' ? 'alert' : 'status'}
+              className={`max-h-24 overflow-y-auto wrap-anywhere p-3 rounded-2xl text-xs font-bold text-center animate-in slide-in-from-bottom-2 ${
                 saveMessage.type === 'success'
                   ? 'bg-emerald-50 text-emerald-600 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800'
                   : 'bg-rose-50 text-rose-600 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-800'

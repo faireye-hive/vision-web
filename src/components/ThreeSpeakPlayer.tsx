@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import Hls from 'hls.js';
 import { Loader2, AlertCircle, RefreshCw, Play, Volume2, VolumeX, Maximize, Server, ExternalLink, Sparkles } from 'lucide-react';
-import { get3SpeakData, getCached3SpeakData } from '../utils/videoEmbeds';
+import { getSafeImageUrl } from '../utils/imagePolicy';
+import { buildExpanded3SpeakSources, get3SpeakData, getCached3SpeakData } from '../utils/videoEmbeds';
 
 interface ThreeSpeakPlayerProps {
   sources: string[]; // [videoUrl, fallback1, fallback2, fallback3]
@@ -9,47 +10,6 @@ interface ThreeSpeakPlayerProps {
   title?: string;
   originalUrl?: string;
   autoPlay?: boolean;
-}
-
-/**
- * Expand 3Speak video manifest URLs with direct IPFS gateway fallbacks
- */
-function buildExpandedSources(rawSources: string[]): string[] {
-  const list: string[] = [];
-  const add = (url?: string) => {
-    if (!url || typeof url !== 'string') return;
-    const clean = url.trim();
-    if (clean && !list.includes(clean)) list.push(clean);
-  };
-
-  for (const src of rawSources) {
-    add(src);
-
-    // Decode URL if it has query parameter u=
-    try {
-      if (src.includes('u=')) {
-        const match = src.match(/[?&]u=([^&]+)/);
-        if (match && match[1]) {
-          const decoded = decodeURIComponent(match[1]);
-          add(decoded);
-        }
-      }
-    } catch {}
-
-    // Extract IPFS hash (CID)
-    const cidMatch = src.match(/(?:ipfs\/|%2Fipfs%2F)([a-zA-Z0-9]{40,})/i);
-    if (cidMatch && cidMatch[1]) {
-      const cid = cidMatch[1];
-      // BunnyCDN high-speed cache
-      add(`https://ipfs-3speak.b-cdn.net/ipfs/${cid}/manifest.m3u8`);
-      add(`https://ipfs-3speak.b-cdn.net/ipfs/${cid}/480p/index.m3u8`);
-      // Public gateways
-      add(`https://ipfs.io/ipfs/${cid}/manifest.m3u8`);
-      add(`https://cloudflare-ipfs.com/ipfs/${cid}/manifest.m3u8`);
-    }
-  }
-
-  return list.filter(Boolean);
 }
 
 export const ThreeSpeakPlayer: React.FC<ThreeSpeakPlayerProps> = ({
@@ -84,16 +44,16 @@ export const ThreeSpeakPlayer: React.FC<ThreeSpeakPlayerProps> = ({
         setActivePoster(cached);
         return;
       }
+      let active = true;
       get3SpeakData(videoId).then((data) => {
-        if (data?.thumbnail) {
-          setActivePoster(data.thumbnail);
-        }
+        if (active && data?.thumbnail) setActivePoster(data.thumbnail);
       });
+      return () => { active = false; };
     }
   }, [poster, videoId]);
 
   const enhancedSources = useMemo(() => {
-    return buildExpandedSources(rawSources);
+    return buildExpanded3SpeakSources(rawSources);
   }, [rawSources]);
 
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -120,6 +80,7 @@ export const ThreeSpeakPlayer: React.FC<ThreeSpeakPlayerProps> = ({
 
   useEffect(() => {
     const video = videoRef.current;
+    if (failed) return;
     if (!video || !currentSource) {
       if (enhancedSources.length === 0) setFailed(true);
       return;
@@ -170,6 +131,7 @@ export const ThreeSpeakPlayer: React.FC<ThreeSpeakPlayerProps> = ({
       });
 
       hls.on(Hls.Events.ERROR, (_, data) => {
+        if (hlsRef.current !== hls) return;
         if (data.fatal) {
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
@@ -184,8 +146,13 @@ export const ThreeSpeakPlayer: React.FC<ThreeSpeakPlayerProps> = ({
               }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
-              console.warn('[3Speak HLS] Media error, attempting recovery...');
-              hls.recoverMediaError();
+              if (retryCountRef.current++ < 2) {
+                hls.recoverMediaError();
+              } else {
+                hls.destroy();
+                hlsRef.current = null;
+                loadNextFallback();
+              }
               break;
             default:
               console.warn('[3Speak HLS] Fatal error, moving to next gateway...');
@@ -230,7 +197,7 @@ export const ThreeSpeakPlayer: React.FC<ThreeSpeakPlayerProps> = ({
 
     // Neither Hls nor native HLS supported
     setFailed(true);
-  }, [currentSource, currentIdx, enhancedSources.length, autoPlay, loadNextFallback]);
+  }, [failed, currentSource, currentIdx, enhancedSources.length, autoPlay, loadNextFallback]);
 
   const handleRetryAll = () => {
     setFailed(false);
@@ -312,7 +279,7 @@ export const ThreeSpeakPlayer: React.FC<ThreeSpeakPlayerProps> = ({
         ref={videoRef}
         controls
         playsInline
-        poster={activePoster}
+        poster={getSafeImageUrl(activePoster) ?? undefined}
         title={title}
         onWaiting={() => setIsBuffering(true)}
         onPlaying={() => {

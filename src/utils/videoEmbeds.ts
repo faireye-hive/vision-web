@@ -10,7 +10,8 @@
  * Dedicated own HLS video player for 3Speak without iframes.
  */
 
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
+import { getSafeImageUrl } from './imagePolicy';
 import { imageIdentity } from '../services/shortsApi';
 
 export type VideoPlatform = 'youtube' | '3speak' | 'bitchute';
@@ -68,8 +69,8 @@ export async function get3SpeakData(videoId: string): Promise<ThreeSpeakEmbedDat
       const data = await res.json();
       if (data && data.success) {
         const item: ThreeSpeakEmbedData = {
-          title: data.title,
-          thumbnail: data.thumbnail,
+          title: typeof data.title === 'string' ? data.title : undefined,
+          thumbnail: typeof data.thumbnail === 'string' ? data.thumbnail : undefined,
           videoUrl: data.videoUrl,
           videoUrlFallback1: data.videoUrlFallback1,
           videoUrlFallback2: data.videoUrlFallback2,
@@ -226,11 +227,16 @@ export function buildExpanded3SpeakSources(rawSources: string[]): string[] {
   const list: string[] = [];
   const add = (url?: string) => {
     if (!url || typeof url !== 'string') return;
-    const clean = url.trim();
-    if (clean && !list.includes(clean)) list.push(clean);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return;
+      parsed.hash = '';
+      if (!list.includes(parsed.href)) list.push(parsed.href);
+    } catch { /* Invalid stream source: skip to the next gateway. */ }
   };
 
   for (const src of rawSources) {
+    if (typeof src !== 'string') continue;
     add(src);
 
     // Decode URL if it has query parameter u=
@@ -408,7 +414,7 @@ export function parseVideoUrl(url: string, jsonMetadata?: any): VideoInfo | null
     const thumb =
       cached?.thumbnail ||
       hiveThumbnail ||
-      `https://images.hive.blog/640x360/https://play.3speak.tv/thumbnail?v=${encodeURIComponent(owner)}/${encodeURIComponent(permlink)}`;
+      `https://play.3speak.tv/thumbnail?v=${encodeURIComponent(owner)}/${encodeURIComponent(permlink)}`;
 
     return {
       platform: '3speak',
@@ -459,8 +465,9 @@ export function buildVideoFacadeHtml(info: VideoInfo): string {
   })[char] || char);
   const safeTitle = info.title ? escapeHtml(info.title) : '';
 
-  const thumbnailHtml = info.thumbnailUrl
-    ? `<img src="${escapeHtml(info.thumbnailUrl)}" alt="${platformName} Video" data-video-poster="true" class="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" />`
+  const poster = getSafeImageUrl(info.thumbnailUrl);
+  const thumbnailHtml = poster
+    ? `<img src="${escapeHtml(poster)}" alt="${platformName} Video" data-video-poster="true" class="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" />`
     : `<div class="absolute inset-0 bg-gradient-to-br from-slate-800 to-slate-950 flex items-center justify-center"><span class="text-slate-500 text-xs font-semibold tracking-wider uppercase">${platformName}</span></div>`;
 
   return `
@@ -684,7 +691,7 @@ export function transformVideoEmbedsInMarkdown(
  * Dedicated own HLS player for 3Speak (NO iframe).
  */
 export function activateLazyVideoFacade(facade: HTMLElement) {
-  if (facade.querySelector('iframe') || facade.querySelector('video')) return;
+  if (facade.hasAttribute('aria-busy') || facade.querySelector('iframe,video')) return;
 
   const platform = facade.getAttribute('data-video-platform');
   const videoId = facade.getAttribute('data-video-id') || '';
@@ -703,6 +710,7 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
 
   // 1. Dedicated HLS video player for 3Speak (NO iframe, using videoUrl manifest .m3u8 and fallbacks)
   if (platform === '3speak') {
+    facade.setAttribute('aria-busy', 'true');
     facade.innerHTML = `
       <div class="absolute inset-0 bg-slate-950 flex flex-col items-center justify-center gap-3 z-0">
         <div class="w-8 h-8 border-3 border-purple-500 border-t-transparent rounded-full animate-spin"></div>
@@ -710,13 +718,11 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
       </div>
     `;
 
-    fetch(`https://play.3speak.tv/api/embed?v=${encodeURIComponent(videoId)}`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        if (!data || !data.success || !data.videoUrl) {
+    // Only pay for the HLS decoder once someone asks to play this stream.
+    Promise.all([get3SpeakData(videoId), import('hls.js')])
+      .then(([data, { default: Hls }]) => {
+        if (!facade.isConnected) return;
+        if (!data?.videoUrl) {
           throw new Error('No video stream manifest returned from 3Speak API');
         }
 
@@ -739,7 +745,7 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
         video.controls = true;
         video.playsInline = true;
         video.autoplay = true;
-        const posterUrl = data.thumbnail || getCached3SpeakData(videoId)?.thumbnail;
+        const posterUrl = getSafeImageUrl(data.thumbnail || getCached3SpeakData(videoId)?.thumbnail);
         if (posterUrl) video.poster = posterUrl;
         video.className = 'w-full h-full bg-black rounded-2xl object-contain relative z-10';
 
@@ -752,7 +758,6 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
         facade.appendChild(topBadge);
 
         let hlsInstance: Hls | null = null;
-        let networkRetries = 0;
 
         const updateNodeText = (idx: number) => {
           const textEl = topBadge.querySelector('.ipfs-node-text');
@@ -768,7 +773,7 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
 
           const src = sources[idx];
           updateNodeText(idx);
-          networkRetries = 0;
+          let retries = 0;
 
           if (Hls.isSupported()) {
             if (hlsInstance) {
@@ -796,11 +801,12 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
             });
 
             hls.on(Hls.Events.ERROR, (_, errData) => {
+              if (hlsInstance !== hls) return;
+              if (!video.isConnected) { hls.destroy(); hlsInstance = null; return; }
               if (errData.fatal) {
                 switch (errData.type) {
                   case Hls.ErrorTypes.NETWORK_ERROR:
-                    if (networkRetries < 2) {
-                      networkRetries++;
+                    if (retries++ < 2) {
                       hls.startLoad();
                     } else {
                       hls.destroy();
@@ -809,7 +815,13 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
                     }
                     break;
                   case Hls.ErrorTypes.MEDIA_ERROR:
-                    hls.recoverMediaError();
+                    if (retries++ < 2) {
+                      hls.recoverMediaError();
+                    } else {
+                      hls.destroy();
+                      hlsInstance = null;
+                      tryPlaySource(idx + 1);
+                    }
                     break;
                   default:
                     hls.destroy();
@@ -853,6 +865,7 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
         tryPlaySource(0);
       })
       .catch((err) => {
+        if (!facade.isConnected) return;
         console.error('[3Speak] Failed to fetch video stream API:', err);
         facade.innerHTML = `
           <div class="w-full h-full bg-slate-950 flex flex-col items-center justify-center p-6 text-center gap-3 rounded-2xl">
@@ -871,7 +884,8 @@ export function activateLazyVideoFacade(facade: HTMLElement) {
         facade.querySelector('.retry-btn')?.addEventListener('click', () => {
           activateLazyVideoFacade(facade);
         });
-      });
+      })
+      .finally(() => facade.removeAttribute('aria-busy'));
 
     return;
   }

@@ -322,13 +322,14 @@ export async function saveProfileStyleToBlockchain(
 /**
  * Saves profile style strictly to local storage without blockchain broadcasting (for drafts/previews).
  */
-export function saveProfileStyleLocal(username: string, style: ProfileCustomStyle): void {
+export function saveProfileStyleLocal(username: string, style: ProfileCustomStyle): boolean {
   const clean = username.replace(/^@/, '').trim().toLowerCase();
-  if (!clean) return;
+  if (!clean) return false;
   try {
     localStorage.setItem(getStorageKey(clean), JSON.stringify(sanitizeProfileStyle(style)));
+    return true;
   } catch {
-    // Ignore
+    return false;
   }
 }
 

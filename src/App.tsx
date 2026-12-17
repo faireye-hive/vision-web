@@ -201,9 +201,9 @@ function NebulosaApp() {
         onSortChange={(s) => setSort(s)}
         currentTag={tag}
         onTagChange={(t) => {
-          setTag(t);
+          // Global search should open Discover even from the reader, Feed or a profile.
           setFeedAuthor(null);
-          if (selectedPost) handleClosePost();
+          navigate(t ? `/tag/${encodeURIComponent(t)}` : '/discover');
         }}
         onOpenAccount={(user) => openAuthorProfile(user)}
         onOpenStats={openStatsModal}

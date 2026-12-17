@@ -165,13 +165,18 @@ export async function loadRepliesToAccount(
 
   const ownComments = await getAccountPosts(
     'comments', me, limit, forceRefresh, cursor?.author, cursor?.permlink
-  ).catch(() => [] as HivePost[]);
+  );
   const lastComment = ownComments[ownComments.length - 1];
   const nextCursor = lastComment?.author && lastComment?.permlink
     ? { author: lastComment.author, permlink: lastComment.permlink }
     : null;
 
+  // Bridge includes the cursor itself at the start of the next page. Never
+  // refetch that discussion, nor let a stalled cursor trigger another page.
+  const isCursor = (post: { author: string; permlink: string }) =>
+    post.author === cursor?.author && post.permlink === cursor?.permlink;
   const ownSnaps = ownComments
+    .filter((post) => !isCursor(post))
     .filter((post) => isSnapComment(post) && post.author && post.permlink)
     .sort((a, b) => hiveTime(b.created) - hiveTime(a.created))
     .slice(0, 20);
@@ -213,7 +218,7 @@ export async function loadRepliesToAccount(
 
   return {
     posts: snapReplies,
-    hasMore: ownComments.length >= limit && !!nextCursor,
+    hasMore: ownComments.length >= limit && !!nextCursor && !isCursor(nextCursor),
     nextCursor
   };
 }
@@ -240,14 +245,10 @@ export async function getPeakSnapsContainers(
         params.start_permlink = startPermlink;
       }
 
-      let posts: any[] = [];
-      try {
-        posts = await hiveRpcCall<any[]>('bridge.get_account_posts', params);
-      } catch (err) {
-        console.warn('[getPeakSnapsContainers] RPC call failed:', err);
-        return [];
-      }
-      if (!Array.isArray(posts)) return [];
+      // Don't cache outages as an empty feed. fetchWithCache can still return
+      // stale data for background reads and the user can retry a refresh.
+      const posts = await hiveRpcCall<any[]>('bridge.get_account_posts', params);
+      if (!Array.isArray(posts)) throw new Error('Invalid snap container response');
 
       // Filter to container posts and map essential properties
       const mappedContainers = posts
@@ -270,7 +271,7 @@ export async function getPeakSnapsContainers(
       });
 
       // Guard: if all containers are older than 5 days, keep at least the 3 latest containers
-      return recent.length > 0 ? recent : mappedContainers.slice(0, 3);
+      return recent.length > 0 || startPermlink ? recent : mappedContainers.slice(0, 3);
     },
     { ttl: CACHE_TTL.FEED, forceRefresh }
   );

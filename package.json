@@ -7,7 +7,8 @@
     "build": "vite build",
     "preview": "vite preview --port 3000 --host 0.0.0.0",
     "lint": "tsc --noEmit",
-    "refresh:communities": "node scripts/fetch-communities.mjs"
+    "refresh:communities": "node scripts/fetch-communities.mjs",
+    "test": "vitest run"
   },
   "engines": {
     "node": ">=22.12.0"
@@ -26,16 +27,16 @@
     "sass-embedded": "^1.93.2",
     "tailwindcss": "^4.3.3",
     "typescript": "^5",
-    "vite": "^8.3.0",
+    "vite": "^8.4.4",
     "vitest": "^4.1.11"
   },
   "dependencies": {
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "hive-tx": "7.2.0",
     "hls.js": "^1.7.3",
     "lucide-react": "^1.47.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "react-router-dom": "^7.18.4"
+    "react-router-dom": "^7.18.8"
   }
 }

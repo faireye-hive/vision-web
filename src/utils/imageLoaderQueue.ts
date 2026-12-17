@@ -6,7 +6,7 @@
  * A hidden Image() preload is intentionally not used: it downloaded every file
  * twice and treated a missing CORS header as a broken image.
  */
-import { getSafeImageUrl } from './sanitize';
+import { getSafeImageUrl } from './imagePolicy';
 
 export interface VerificationResult {
   valid: boolean;
@@ -28,22 +28,6 @@ export function isPlausibleImageUrl(rawUrl: string): boolean {
     return false;
   }
   return true;
-}
-
-export function getHiveProxyUrl(originalUrl: string): string {
-  if (!originalUrl) return '';
-  if (originalUrl.includes('images.hive.blog') || originalUrl.includes('images.ecency.com')) {
-    return originalUrl;
-  }
-  return `https://images.hive.blog/0x0/${encodeURI(originalUrl)}`;
-}
-
-export function getEcencyProxyUrl(originalUrl: string): string {
-  if (!originalUrl) return '';
-  if (originalUrl.includes('images.ecency.com')) {
-    return originalUrl;
-  }
-  return `https://images.ecency.com/0x0/${encodeURI(originalUrl)}`;
 }
 
 /**

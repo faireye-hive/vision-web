@@ -1,5 +1,5 @@
 import { AVATAR_PLACEHOLDER } from './imageFallback';
-import { getSafeImageUrl } from './sanitize';
+import { getSafeImageUrl } from './imagePolicy';
 
 export type HiveAvatarSize = 'small' | 'medium' | 'large';
 const AVATAR_WIDTHS: Record<HiveAvatarSize, number> = { small: 80, medium: 200, large: 400 };
