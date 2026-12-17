@@ -26,7 +26,7 @@ import { HivePost, getFollowing, getTrendingTags, getHiveAvatarUrl, listCommunit
 import { CurrentUser } from '../services/keychain';
 import { PredefinedCategoriesCard } from './PredefinedCategoriesCard';
 import { getSmartAccountsActivity } from '../services/accountsCache';
-import { processShortsTags, getFavoriteTags } from '../utils/shortsNoiseFilter';
+import { buildShortsTagCatalog, filterShortsTagCatalog, getFavoriteTags, SHORTS_TAG_PAGE_SIZE } from '../utils/shortsNoiseFilter';
 import { ShortsSource } from '../hooks/useShortsWordFilter';
 import { useNavigation } from '../context/NavigationContext';
 import type { SortOption } from '../context/NavigationContext';
@@ -122,7 +122,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const { openCommunitiesModal, feedSection } = useNavigation();
   const { t } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
-  const [showAllShortsTopics, setShowAllShortsTopics] = useState(false);
+  const [shortsTagLimit, setShortsTagLimit] = useState(6);
   const [followingUsers, setFollowingUsers] = useState<string[]>([]);
   const [trendingTopics, setTrendingTopics] = useState<string[]>(DEFAULT_TOPICS);
   const [allCommunities, setAllCommunities] = useState<{ name: string; title: string; subscribers: number }[]>(DEFAULT_COMMUNITIES);
@@ -337,18 +337,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     });
   }, [trendingTopics, searchQuery, favTopics]);
 
-  // Ranked Shorts Hashtags from comments (with anti-noise spam filtering and pinned tags prioritized)
-  const rankedShortsTags = useMemo(() => {
-    const { cleanTags } = processShortsTags(shortsHashtags || [], {
-      hideSpam: true,
-      searchQuery,
-      favoriteTags: getFavoriteTags()
-    });
-    return cleanTags;
-  }, [shortsHashtags, searchQuery]);
-  const visibleShortsTags = showAllShortsTopics || searchQuery
-    ? rankedShortsTags
-    : rankedShortsTags.slice(0, 6);
+  const shortsTagCatalog = useMemo(() => activeNav === 'shorts'
+    ? buildShortsTagCatalog(shortsHashtags, [], getFavoriteTags())
+    : null, [activeNav, shortsHashtags]);
+  const rankedShortsTags = useMemo(() => shortsTagCatalog
+    ? filterShortsTagCatalog(shortsTagCatalog, { searchQuery }).cleanTags
+    : [], [shortsTagCatalog, searchQuery]);
+  const visibleShortsTags = rankedShortsTags.slice(0,
+    searchQuery.trim() ? Math.max(SHORTS_TAG_PAGE_SIZE, shortsTagLimit) : shortsTagLimit);
 
   const getRelativeTime = (timeStr?: string) => {
     if (!timeStr) return null;
@@ -451,7 +447,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               id="sidebar-shorts-tag-search"
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setShortsTagLimit(6);
+              }}
               placeholder={t('sidebar.searchTopics')}
               className="w-full pl-8 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-slate-800 rounded-xl text-gray-800 dark:text-slate-200 placeholder-gray-400 dark:placeholder-slate-500 focus:outline-none focus:bg-white dark:focus:bg-slate-800 transition"
             />
@@ -495,14 +494,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               </div>
             )}
           </div>
-          {!searchQuery && rankedShortsTags.length > 6 && (
+          {rankedShortsTags.length > visibleShortsTags.length && (
             <button
               type="button"
-              onClick={() => setShowAllShortsTopics((show) => !show)}
-              aria-expanded={showAllShortsTopics}
+              onClick={() => setShortsTagLimit(visibleShortsTags.length + SHORTS_TAG_PAGE_SIZE)}
               className="mt-1 w-full rounded-lg px-2 py-1.5 text-left text-[11px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
             >
-              {showAllShortsTopics ? t('sidebar.showFewer') : t('sidebar.showAll')}
+              {t('shorts.showMoreTags')}
+            </button>
+          )}
+          {!searchQuery && shortsTagLimit > 6 && (
+            <button
+              type="button"
+              onClick={() => setShortsTagLimit(6)}
+              className="mt-1 w-full rounded-lg px-2 py-1.5 text-left text-[11px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              {t('sidebar.showFewer')}
             </button>
           )}
           </div>

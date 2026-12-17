@@ -1,3 +1,5 @@
+import { formatSnapComments } from '../i18n/snapComments';
+import { SnapCommentCount } from './SnapCommentCount';
 import { NsfwGate, PostNsfwGate, usePostNsfw } from './NsfwGate';
 import { handleImageFallback } from '../utils/imageFallback';
 import { useI18n } from '../i18n/I18nContext';
@@ -34,7 +36,8 @@ import { ShortTranslatorDropdown } from './ShortTranslatorDropdown';
 
 interface ShortCardProps {
   snap: HivePost;
-  discussionMap: Record<string, HivePost>;
+  discussionMap?: Record<string, HivePost>;
+  replyCount: number;
   currentUser: CurrentUser | null;
   onSelectAuthor: (author: string) => void;
   onSelectTag?: (tag: string) => void;
@@ -64,6 +67,7 @@ const formatRelativeTime = (timeStr?: string) => {
 export const ShortCard: React.FC<ShortCardProps> = React.memo(({
   snap,
   discussionMap,
+  replyCount: estimatedReplyCount,
   currentUser,
   onSelectAuthor,
   onSelectTag,
@@ -172,17 +176,16 @@ export const ShortCard: React.FC<ShortCardProps> = React.memo(({
 
 
 
-  // Subcomments from discussion map + any locally posted replies
-  const subcomments = useMemo(() => [
-    ...getSnapSubcomments(snap, discussionMap),
-    ...localReplies
-  ], [snap, discussionMap, localReplies]);
-  const replyCount = useMemo(() => Math.max(
-    Number(snap.children) || 0,
-    Array.isArray(snap.replies) ? snap.replies.length : 0,
-    subcomments.length
-  ), [snap.children, snap.replies, subcomments.length]);
-  const replyLabel = replyCount === 1 ? 'reply' : 'replies';
+  // The feed supplies a count from its shared index and opens a separate thread.
+  // Only embedded cards that expand their replies inline need to scan the map.
+  const subcomments = useMemo(() => showSubcomments
+    ? [...(discussionMap ? getSnapSubcomments(snap, discussionMap) : []), ...localReplies]
+    : [], [showSubcomments, snap, discussionMap, localReplies]);
+  const replyCount = Math.max(estimatedReplyCount, subcomments.length);
+  const commentsText = formatSnapComments(locale, replyCount);
+  const commentActionLabel = showSubcomments
+    ? `${commentsText.hideLabel} · ${commentsText.label}`
+    : commentsText.viewLabel;
 
   // Upvote snap
   const handleVote = () => {
@@ -483,24 +486,13 @@ export const ShortCard: React.FC<ShortCardProps> = React.memo(({
                   setShowSubcomments(!showSubcomments);
                 }
               }}
-              title={onOpenDetail ? `Open Snap and view ${replyCount} ${replyLabel}` : showSubcomments ? 'Hide replies' : `View ${replyCount} ${replyLabel}`}
-              aria-label={showSubcomments ? 'Hide replies' : `View ${replyCount} ${replyLabel}`}
-              className={`shorts-action-button flex items-center gap-1 min-h-9 py-1 px-1.5 rounded-xl transition cursor-pointer ${
-                showSubcomments
-                  ? 'text-blue-600 dark:text-blue-400 hover:bg-blue-50/80 dark:hover:bg-blue-950/40 font-medium'
-                  : 'hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50/60 dark:hover:bg-blue-950/30'
-              }`}
+              title={commentActionLabel}
+              aria-label={commentActionLabel}
+              aria-expanded={onOpenDetail ? undefined : showSubcomments}
+              className="shorts-action-button snap-comment-action flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-xl px-1.5 transition hover:bg-violet-50/70 dark:hover:bg-violet-950/50"
             >
-              <MessageCircle className="w-4 h-4" />
-              <span>Replies</span>
-              <span className="min-w-4 text-center text-[11px] tabular-nums text-slate-400 dark:text-slate-500">{replyCount}</span>
-              {!onOpenDetail && showSubcomments && (
-                showSubcomments ? (
-                  <ChevronUp className="w-3 h-3 ml-0.5" />
-                ) : (
-                  <ChevronDown className="w-3 h-3 ml-0.5" />
-                )
-              )}
+              <SnapCommentCount count={replyCount} decorative />
+              {!onOpenDetail && showSubcomments && <ChevronUp aria-hidden="true" className="size-3 shrink-0" />}
             </button>
 
             {/* Resnap / Quote Button */}
@@ -525,7 +517,7 @@ export const ShortCard: React.FC<ShortCardProps> = React.memo(({
               {copied ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Copied</span>
+                  <span className="shorts-action-compact text-emerald-600 dark:text-emerald-400 font-semibold">Copied</span>
                 </>
               ) : (
                 <Share2 className="w-3.5 h-3.5" />

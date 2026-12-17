@@ -1,3 +1,4 @@
+import { createShortsHashtagPattern, normalizeShortsTag } from '../utils/shortsNoiseFilter';
 import { getCleanSnapText } from '../utils/snapText';
 import { isNsfwContent } from '../utils/nsfw';
 export { getCleanSnapText, getCleanSnapTextLength } from '../utils/snapText';
@@ -559,11 +560,11 @@ export function extractHivePostLinks(body: string, self?: { author: string; perm
 export function extractHashtags(body: string): string[] {
   const seen = new Set<string>();
   const tags: string[] = [];
-  const hashRegex = /(?:^|\s)#([a-zA-Z0-9_\u0080-\uFFFF]+)/g;
+  const hashRegex = createShortsHashtagPattern();
   let match: RegExpExecArray | null;
   const source = body || '';
   while ((match = hashRegex.exec(source)) !== null) {
-    const tag = match[1].normalize('NFKC').toLowerCase();
+    const tag = normalizeShortsTag(match[2]);
     if (tag.length < 2 || /^\d+$/.test(tag) || seen.has(tag)) continue;
     seen.add(tag);
     tags.push(tag);
@@ -575,8 +576,8 @@ export function extractHashtags(body: string): string[] {
 export function collapseDuplicateHashtags(body: string): string {
   if (typeof body !== 'string') return '';
   const seen = new Set<string>();
-  return body.replace(/(^|\s)#([a-zA-Z0-9_\u0080-\uFFFF]+)/g, (full, lead: string, tag: string) => {
-    const key = tag.normalize('NFKC').toLowerCase();
+  return body.replace(createShortsHashtagPattern(), (full, lead: string, tag: string) => {
+    const key = normalizeShortsTag(tag);
     if (seen.has(key)) return lead;
     seen.add(key);
     return full;

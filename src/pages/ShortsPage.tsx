@@ -79,6 +79,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({
   const { pathname } = useLocation();
   const feedContainerRef = useRef<HTMLDivElement>(null);
   const holdScrollRef = useRef(false);
+  const resetScrollOnReturn = useRef(false);
   const [discussionMap, setDiscussionMap] = React.useState<Record<string, HivePost>>({});
   const [memoryReplies, setRecentReplies] = React.useState<HivePost[]>([]);
   const viewer = currentUser?.username;
@@ -115,6 +116,13 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({
     writeScroll(currentScroll());
   }, []);
 
+  const handleThreadTag = useCallback((tag: string) => {
+    if (!tag) return;
+    resetScrollOnReturn.current = true;
+    onSelectTag(tag);
+    handleClosePost();
+  }, [onSelectTag, handleClosePost]);
+
   useEffect(() => {
     const previous = history.scrollRestoration;
     history.scrollRestoration = 'manual';
@@ -138,6 +146,13 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({
 
   useLayoutEffect(() => {
     if (snapKey) return;
+    if (resetScrollOnReturn.current) {
+      resetScrollOnReturn.current = false;
+      holdScrollRef.current = false;
+      writeScroll(0);
+      applyScroll(0);
+      return;
+    }
     const y = readScroll();
     if (!holdScrollRef.current) return;
 
@@ -174,7 +189,7 @@ export const ShortsPage: React.FC<ShortsPageProps> = ({
           currentUser={currentUser}
           onBack={handleClosePost}
           onSelectAuthor={handleSelectAuthor}
-          onSelectTag={onSelectTag}
+          onSelectTag={handleThreadTag}
           onMuteAuthor={onAddAuthor}
           blockedAuthors={blockedAuthors}
           onRequireLogin={() => {

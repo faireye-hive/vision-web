@@ -161,6 +161,12 @@ const en = {
   'shorts.clearTag': 'Clear tag',
   'shorts.pageSize': '20 Snaps / page',
   'shorts.clearHashtag': 'Clear hashtag filter',
+  'shorts.searchTags': 'Search tags',
+  'shorts.pinTag': 'Pin #{tag}',
+  'shorts.showMoreTags': 'Show more tags',
+  'shorts.noMatchingTags': 'No matching tags.',
+  'shorts.commentsLoading': 'Loading comments…',
+  'shorts.commentsUnavailable': 'Comments unavailable',
   'shorts.change': 'Change',
   'shorts.hiddenCount': '{count} hidden',
   'login.title': 'Sign in to Hive',
@@ -328,6 +334,12 @@ const pt: Record<MessageKey, string> = {
   'shorts.clearTag': 'Limpar tag',
   'shorts.pageSize': '20 Snaps / página',
   'shorts.clearHashtag': 'Limpar filtro de hashtag',
+  'shorts.searchTags': 'Buscar tags',
+  'shorts.pinTag': 'Fixar #{tag}',
+  'shorts.showMoreTags': 'Mostrar mais tags',
+  'shorts.noMatchingTags': 'Nenhuma tag encontrada.',
+  'shorts.commentsLoading': 'Carregando comentários…',
+  'shorts.commentsUnavailable': 'Comentários indisponíveis',
   'shorts.change': 'Trocar',
   'shorts.hiddenCount': '{count} ocultos',
   'login.title': 'Entrar na Hive',
@@ -493,6 +505,12 @@ const es: Record<MessageKey, string> = {
   'shorts.clearTag': 'Quitar tag',
   'shorts.pageSize': '20 Snaps / página',
   'shorts.clearHashtag': 'Quitar filtro de hashtag',
+  'shorts.searchTags': 'Buscar etiquetas',
+  'shorts.pinTag': 'Fijar #{tag}',
+  'shorts.showMoreTags': 'Mostrar más etiquetas',
+  'shorts.noMatchingTags': 'No se encontraron etiquetas.',
+  'shorts.commentsLoading': 'Cargando comentarios…',
+  'shorts.commentsUnavailable': 'Comentarios no disponibles',
   'shorts.change': 'Cambiar',
   'shorts.hiddenCount': '{count} ocultos',
   'login.title': 'Entrar en Hive',
@@ -761,30 +779,58 @@ const curatedMessageValues: Partial<Record<AdditionalUiLocale, readonly string[]
   ],
 };
 
-function fromCuratedValues(values: readonly string[]): Record<MessageKey, string> {
-  const keys = Object.keys(en) as MessageKey[];
+// Keep new, independently translated controls out of the legacy positional arrays.
+const shortsExtraKeys = [
+  'shorts.searchTags', 'shorts.pinTag', 'shorts.showMoreTags', 'shorts.noMatchingTags',
+  'shorts.commentsLoading', 'shorts.commentsUnavailable',
+] as const;
+const shortsExtraKeySet = new Set<MessageKey>(shortsExtraKeys);
+type ShortsExtraValues = readonly [string, string, string, string, string, string];
+
+type CuratedLocale = Exclude<UiLocale, 'en' | 'pt' | 'es'>;
+const shortsExtraTranslations: Record<CuratedLocale, ShortsExtraValues> = {
+  zh: ['搜索标签', '置顶 #{tag}', '显示更多标签', '未找到匹配的标签。', '正在加载评论…', '评论暂时不可用'],
+  hi: ['टैग खोजें', '#{tag} पिन करें', 'और टैग दिखाएँ', 'कोई मिलता-जुलता टैग नहीं मिला।', 'टिप्पणियाँ लोड हो रही हैं…', 'टिप्पणियाँ उपलब्ध नहीं हैं'],
+  ar: ['ابحث عن وسوم', 'ثبّت #{tag}', 'عرض المزيد من الوسوم', 'لم يتم العثور على وسوم مطابقة.', 'جارٍ تحميل التعليقات…', 'التعليقات غير متاحة'],
+  fr: ['Rechercher des tags', 'Épingler #{tag}', 'Afficher plus de tags', 'Aucun tag correspondant.', 'Chargement des commentaires…', 'Commentaires indisponibles'],
+  bn: ['ট্যাগ খুঁজুন', '#{tag} পিন করুন', 'আরও ট্যাগ দেখান', 'মিলে যায় এমন কোনো ট্যাগ নেই।', 'মন্তব্য লোড হচ্ছে…', 'মন্তব্য পাওয়া যাচ্ছে না'],
+  ru: ['Поиск тегов', 'Закрепить #{tag}', 'Показать ещё теги', 'Подходящих тегов нет.', 'Загрузка комментариев…', 'Комментарии недоступны'],
+  id: ['Cari tag', 'Sematkan #{tag}', 'Tampilkan lebih banyak tag', 'Tidak ada tag yang cocok.', 'Memuat komentar…', 'Komentar tidak tersedia'],
+  ur: ['ٹیگز تلاش کریں', '#{tag} پن کریں', 'مزید ٹیگز دکھائیں', 'کوئی مماثل ٹیگ نہیں ملا۔', 'تبصرے لوڈ ہو رہے ہیں…', 'تبصرے دستیاب نہیں ہیں'],
+  de: ['Tags suchen', '#{tag} anheften', 'Weitere Tags anzeigen', 'Keine passenden Tags gefunden.', 'Kommentare werden geladen…', 'Kommentare nicht verfügbar'],
+  ja: ['タグを検索', '#{tag} を固定', 'さらにタグを表示', '一致するタグが見つかりません。', 'コメントを読み込み中…', 'コメントを取得できません'],
+  vi: ['Tìm thẻ', 'Ghim #{tag}', 'Hiện thêm thẻ', 'Không tìm thấy thẻ phù hợp.', 'Đang tải bình luận…', 'Không tải được bình luận'],
+  mr: ['टॅग शोधा', '#{tag} पिन करा', 'आणखी टॅग दाखवा', 'जुळणारा टॅग सापडला नाही.', 'टिप्पण्या लोड होत आहेत…', 'टिप्पण्या उपलब्ध नाहीत'],
+};
+
+function fromCuratedValues(locale: CuratedLocale): Record<MessageKey, string> {
+  const values = curatedMessageValues[locale]!;
+  const keys = (Object.keys(en) as MessageKey[]).filter((key) => !shortsExtraKeySet.has(key));
   if (values.length !== keys.length) {
     throw new Error(`Expected ${keys.length} translated messages, received ${values.length}.`);
   }
-  return Object.fromEntries(keys.map((key, index) => [key, values[index]])) as Record<MessageKey, string>;
+  return Object.fromEntries([
+    ...keys.map((key, index) => [key, values[index]]),
+    ...shortsExtraKeys.map((key, index) => [key, shortsExtraTranslations[locale][index]]),
+  ]) as Record<MessageKey, string>;
 }
 
 export const MESSAGES: Record<UiLocale, Record<MessageKey, string>> = {
   en,
   pt,
   es,
-  zh: fromCuratedValues(curatedMessageValues.zh!),
-  hi: fromCuratedValues(curatedMessageValues.hi!),
-  ar: fromCuratedValues(curatedMessageValues.ar!),
-  fr: fromCuratedValues(curatedMessageValues.fr!),
-  bn: fromCuratedValues(curatedMessageValues.bn!),
-  ru: fromCuratedValues(curatedMessageValues.ru!),
-  id: fromCuratedValues(curatedMessageValues.id!),
-  ur: fromCuratedValues(curatedMessageValues.ur!),
-  de: fromCuratedValues(curatedMessageValues.de!),
-  ja: fromCuratedValues(curatedMessageValues.ja!),
-  vi: fromCuratedValues(curatedMessageValues.vi!),
-  mr: fromCuratedValues(curatedMessageValues.mr!),
+  zh: fromCuratedValues('zh'),
+  hi: fromCuratedValues('hi'),
+  ar: fromCuratedValues('ar'),
+  fr: fromCuratedValues('fr'),
+  bn: fromCuratedValues('bn'),
+  ru: fromCuratedValues('ru'),
+  id: fromCuratedValues('id'),
+  ur: fromCuratedValues('ur'),
+  de: fromCuratedValues('de'),
+  ja: fromCuratedValues('ja'),
+  vi: fromCuratedValues('vi'),
+  mr: fromCuratedValues('mr'),
 };
 
 export function formatMessage(template: string, vars?: Record<string, string | number>): string {

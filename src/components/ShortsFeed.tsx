@@ -1,6 +1,6 @@
 import './ShortsFeed.css';
 import { useAuth } from '../context/AuthContext';
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useDeferredValue } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Sparkles,
@@ -49,7 +49,11 @@ import { ShortsSource } from '../hooks/useShortsWordFilter';
 import { initialShortsPagination, mergeSnaps, scanShortsContainers, type ShortsPageStatus } from '../services/shortsPagination';
 import { ShortsFilterDrawer } from './ShortsFilterDrawer';
 import { MobileShortsTagsModal } from './MobileShortsTagsModal';
-import { getFavoriteTags, saveFavoriteTags } from '../utils/shortsNoiseFilter';
+import { getFavoriteTags, normalizeShortsTag, saveFavoriteTags } from '../utils/shortsNoiseFilter';
+import {
+  filterShortsText, getShortsHashtagCounts, isShortsAuthorBlocked, makeShortsBlocklist,
+  matchesShortsBlocklist, matchesShortsTag, normalizeShortsSearch, rankShorts
+} from '../utils/shortsSearch';
 import { ShieldAlert, Loader2, Camera } from 'lucide-react';
 
 const FEED_SOURCES = [
@@ -87,12 +91,8 @@ interface ShortsFeedProps {
   isDetailOpen?: boolean;
 }
 
-function postCreatedTimestamp(created?: string): number {
-  if (!created) return 0;
-  const normalized = created.endsWith('Z') ? created : `${created}Z`;
-  const timestamp = new Date(normalized).getTime();
-  return Number.isNaN(timestamp) ? 0 : timestamp;
-}
+const EMPTY_FILTER: string[] = [];
+const EMPTY_SNAPS: readonly HivePost[] = [];
 
 export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   currentUser,
@@ -101,8 +101,8 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   id = 'shorts-feed-container',
   selectedTag = '',
   onSelectTag,
-  blockedWords = [],
-  blockedAuthors = [],
+  blockedWords = EMPTY_FILTER,
+  blockedAuthors = EMPTY_FILTER,
   onAddWord,
   onRemoveWord,
   onClearWords,
@@ -134,6 +134,9 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
 
   // Filter query (search by text or author)
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const query = normalizeShortsSearch(searchQuery);
+  const displayedQuery = useDeferredValue(query);
+  const currentTag = normalizeShortsTag(selectedTag);
   const [showSearch, setShowSearch] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
@@ -178,7 +181,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   // Reset the visible page when the active filter changes.
   useEffect(() => {
     setVisibleCount(SNAP_PAGE_SIZE);
-  }, [selectedTag, searchQuery, source]);
+  }, [currentTag, displayedQuery, source]);
 
   const loadSourceFeed = useCallback(async (forceRefresh = false, append = false) => {
     // Both the sentinel and a button can fire before React commits loading.
@@ -213,8 +216,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       else sourceCursorRef.current = page.nextCursor;
 
       const existing = append ? sourceSnapsRef.current || [] : [];
-      const merged = mergeSnaps(existing, page.posts);
-      merged.sort((a, b) => postCreatedTimestamp(b.created) - postCreatedTimestamp(a.created));
+      const merged = rankShorts(mergeSnaps(existing, page.posts));
       sourceSnapsRef.current = merged;
       setSourceSnaps(merged);
       setSourceHasMore(page.hasMore);
@@ -281,11 +283,11 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
 
   const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState<boolean>(false);
   const [isTagsModalOpen, setIsTagsModalOpen] = useState<boolean>(false);
-  const [localHashtags, setLocalHashtags] = useState<{ tag: string; count: number }[]>([]);
+  const localHashtags = useMemo(() => getShortsHashtagCounts(snaps), [snaps]);
   const [favoriteTags, setFavoriteTags] = useState<string[]>(() => getFavoriteTags());
 
   const handleToggleFavoriteTag = useCallback((tagToToggle: string) => {
-    const clean = tagToToggle.toLowerCase().replace(/^#/, '');
+    const clean = normalizeShortsTag(tagToToggle);
     setFavoriteTags((prev) => {
       const exists = prev.includes(clean);
       const next = exists ? prev.filter((t) => t !== clean) : [...prev, clean];
@@ -452,186 +454,73 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
     }
   }, [pagination, loading, snaps, discussionMap, containerPage, scanContainers, onDiscussionMapLoaded]);
 
-  // Extract hashtags from all snaps and report to parent (for LeftSidebar and Filter Drawer)
-  const lastTagsRef = useRef<string>('');
+  // Report the full loaded catalog, even if only a lower-ranked tag changes.
+  const reportedTags = useRef<typeof localHashtags | undefined>(undefined);
   useEffect(() => {
-    const map: Record<string, number> = {};
-    const hashRegex = /(?:^|\s)#([a-zA-Z0-9_\u0080-\uFFFF]+)/g;
-
-    for (const snap of snaps) {
-      if (!snap.body) continue;
-      const seen = new Set<string>();
-      let m;
-      while ((m = hashRegex.exec(snap.body)) !== null) {
-        const tag = m[1].toLowerCase();
-        if (tag.length >= 2 && !/^\d+$/.test(tag)) {
-          seen.add(tag);
-        }
-      }
-
-      if (snap.json_metadata) {
-        try {
-          const meta =
-            typeof snap.json_metadata === 'string'
-              ? JSON.parse(snap.json_metadata)
-              : snap.json_metadata;
-          if (Array.isArray(meta?.tags)) {
-            meta.tags.forEach((t: any) => {
-              if (typeof t === 'string') {
-                const clean = t.toLowerCase().replace(/^#/, '');
-                if (clean.length >= 2 && !/^\d+$/.test(clean)) {
-                  seen.add(clean);
-                }
-              }
-            });
-          }
-        } catch {}
-      }
-
-      seen.forEach((t) => {
-        map[t] = (map[t] || 0) + 1;
-      });
-    }
-
-    const tagList = Object.entries(map)
-      .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count);
-
-    setLocalHashtags(tagList);
-
-    const serialized = JSON.stringify(tagList.slice(0, 30));
-    if (serialized !== lastTagsRef.current) {
-      lastTagsRef.current = serialized;
-      if (onHashtagsExtracted) {
-        setTimeout(() => onHashtagsExtracted(tagList), 0);
-      }
-    }
-  }, [snaps, onHashtagsExtracted]);
+    const previous = reportedTags.current;
+    if (!onHashtagsExtracted || previous === localHashtags || (previous?.length === localHashtags.length
+      && localHashtags.every(({ tag, count }, index) => previous[index].tag === tag && previous[index].count === count))) return;
+    reportedTags.current = localHashtags;
+    onHashtagsExtracted(localHashtags);
+  }, [localHashtags, onHashtagsExtracted]);
 
   const { isMuted: isChainMuted, mutedUsersLoading } = useAuth();
+  const blocklist = useMemo(() => makeShortsBlocklist(blockedWords, blockedAuthors), [blockedWords, blockedAuthors]);
+  const isContainerFeed = source === 'all' || source === 'hot';
+  const sourceList = isContainerFeed ? snaps : sourceSnaps ?? EMPTY_SNAPS;
 
-  // Check if snap contains any blocked word or is written by a muted author
-  const isSnapBlocked = useCallback(
-    (snap: HivePost): boolean => {
-      if (mutedUsersLoading || isChainMuted(snap.author)) return true;
-      if (!filterEnabled) return false;
-      const authorLower = (snap.author || '').toLowerCase();
-
-      // 1. Check blocked / muted authors
-      if (blockedAuthors && blockedAuthors.length > 0) {
-        if (blockedAuthors.some((a) => a.toLowerCase() === authorLower)) {
-          return true;
-        }
+  // Visibility rules are independent of text/hashtag search. In particular,
+  // the hidden badge still counts the whole active source.
+  const { eligibleSnaps, hiddenCount } = useMemo(() => {
+    if (mutedUsersLoading) return { eligibleSnaps: EMPTY_SNAPS, hiddenCount: sourceList.length };
+    const acceptsAuthor = new Map<string, boolean>();
+    const eligibleSnaps = sourceList.filter(snap => {
+      let allowed = acceptsAuthor.get(snap.author);
+      if (allowed === undefined) {
+        allowed = !isChainMuted(snap.author);
+        acceptsAuthor.set(snap.author, allowed);
       }
-
-      // 2. Check blocked / noise words
-      if (!blockedWords || blockedWords.length === 0) return false;
-      const bodyLower = (snap.body || '').toLowerCase();
-      const categoryLower = (snap.category || '').toLowerCase();
-
-      return blockedWords.some((word) => {
-        const w = word.trim().toLowerCase();
-        if (!w) return false;
-        if (w.startsWith('#')) {
-          return bodyLower.includes(w) || categoryLower === w.slice(1);
-        }
-        return bodyLower.includes(w) || authorLower === w;
-      });
-    },
-    [filterEnabled, blockedWords, blockedAuthors, isChainMuted, mutedUsersLoading]
-  );
+      return allowed && (!filterEnabled || !matchesShortsBlocklist(snap, blocklist));
+    });
+    return { eligibleSnaps, hiddenCount: sourceList.length - eligibleSnaps.length };
+  }, [sourceList, mutedUsersLoading, isChainMuted, filterEnabled, blocklist]);
 
   const directReplyCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    Object.values(discussionMap).forEach((post) => {
-      if (!post?.parent_author || !post.parent_permlink) return;
-      const key = `${post.parent_author.toLowerCase()}/${post.parent_permlink.toLowerCase()}`;
-      counts[key] = (counts[key] || 0) + 1;
-    });
+    const counts = new Map<string, number>();
+    for (const post of Object.values(discussionMap)) {
+      if (!post?.parent_author || !post.parent_permlink) continue;
+      const key = (post.parent_author + '/' + post.parent_permlink).toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
     return counts;
   }, [discussionMap]);
 
-  const getSnapReplyCount = useCallback((snap: HivePost) => {
-    const key = `${snap.author.toLowerCase()}/${snap.permlink.toLowerCase()}`;
-    return Math.max(
-      Number(snap.children) || 0,
-      Array.isArray(snap.replies) ? snap.replies.length : 0,
-      directReplyCounts[key] || 0
-    );
-  }, [directReplyCounts]);
+  const getSnapReplyCount = useCallback((snap: HivePost) => Math.max(
+    Number(snap.children) || 0,
+    Array.isArray(snap.replies) ? snap.replies.length : 0,
+    directReplyCounts.get((snap.author + '/' + snap.permlink).toLowerCase()) ?? 0
+  ), [directReplyCounts]);
 
-  // Filter snaps based on spam words, selected tag, and search query
-  const { visibleSnaps, hiddenCount } = useMemo(() => {
-    let hidden = 0;
-    const list: HivePost[] = [];
-    const sourceList = source === 'all' || source === 'hot' ? snaps : (sourceSnaps || []);
+  // Rank once per source/discussion update rather than sorting while typing.
+  const rankedSnaps = useMemo(
+    () => source === 'hot' ? rankShorts(eligibleSnaps, getSnapReplyCount) : eligibleSnaps,
+    [source, eligibleSnaps, getSnapReplyCount]
+  );
 
-    for (const snap of sourceList) {
-      // 1. Spam filter check
-      if (isSnapBlocked(snap)) {
-        hidden++;
-        continue;
-      }
+  const topicSnaps = useMemo(
+    () => currentTag ? rankedSnaps.filter(snap => matchesShortsTag(snap, currentTag)) : rankedSnaps,
+    [rankedSnaps, currentTag]
+  );
+  const visibleSnaps = useMemo(
+    () => filterShortsText(topicSnaps, displayedQuery),
+    [topicSnaps, displayedQuery]
+  );
 
-      // 2. Selected hashtag check (from LeftSidebar or pill click)
-      if (selectedTag) {
-        const target = selectedTag.toLowerCase().replace(/^#/, '');
-        const bodyLower = (snap.body || '').toLowerCase();
-        const hasTagInBody = bodyLower.includes(`#${target}`);
-        const hasTagInCat = (snap.category || '').toLowerCase() === target;
-
-        let hasTagInMeta = false;
-        if (snap.json_metadata) {
-          try {
-            const meta =
-              typeof snap.json_metadata === 'string'
-                ? JSON.parse(snap.json_metadata)
-                : snap.json_metadata;
-            if (Array.isArray(meta?.tags)) {
-              hasTagInMeta = meta.tags.some(
-                (t: any) =>
-                  typeof t === 'string' && t.toLowerCase().replace(/^#/, '') === target
-              );
-            }
-          } catch {}
-        }
-
-        if (!hasTagInBody && !hasTagInCat && !hasTagInMeta) {
-          continue;
-        }
-      }
-
-      // 3. Search query check
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const authorQuery = q.replace(/^@/, '');
-        const matchesAuthor = Boolean(authorQuery && snap.author.toLowerCase().includes(authorQuery));
-        const matchesBody = (snap.body || '').toLowerCase().includes(q);
-        const matchesCat = (snap.category || '').toLowerCase().includes(q);
-        if (!matchesAuthor && !matchesBody && !matchesCat) {
-          continue;
-        }
-      }
-
-      list.push(snap);
-    }
-
-    if (source === 'hot') {
-      list.sort((a, b) => getSnapReplyCount(b) - getSnapReplyCount(a) || postCreatedTimestamp(b.created) - postCreatedTimestamp(a.created));
-    }
-
-    return { visibleSnaps: list, hiddenCount: hidden };
-  }, [snaps, sourceSnaps, source, isSnapBlocked, selectedTag, searchQuery, getSnapReplyCount]);
-
-  // Notify parent of hiddenCount for the Right Sidebar card badge
-  const lastHiddenCountRef = useRef<number>(-1);
+  const lastHiddenCountRef = useRef(-1);
   useEffect(() => {
-    if (lastHiddenCountRef.current !== hiddenCount) {
-      lastHiddenCountRef.current = hiddenCount;
-      if (onHiddenCountChange) {
-        setTimeout(() => onHiddenCountChange(hiddenCount), 0);
-      }
-    }
+    if (!onHiddenCountChange || lastHiddenCountRef.current === hiddenCount) return;
+    lastHiddenCountRef.current = hiddenCount;
+    onHiddenCountChange(hiddenCount);
   }, [hiddenCount, onHiddenCountChange]);
 
   const displayedSnaps = useMemo(
@@ -640,10 +529,11 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   );
   const hasMoreToDisplay = visibleCount < visibleSnaps.length;
 
-  const isContainerFeed = source === 'all' || source === 'hot';
-  // Filters may match nothing on every subsequent page. Don't scan days of
-  // older containers automatically while a user is typing a local search.
-  const manualSearch = Boolean(selectedTag || searchQuery.trim());
+  // Stop network paging as soon as input changes, and keep it stopped while
+  // deferred results catch up (including when the search field is cleared).
+  const manualSearch = Boolean(currentTag || query || displayedQuery);
+  const manualSearchRef = useRef(manualSearch);
+  useLayoutEffect(() => { manualSearchRef.current = manualSearch; }, [manualSearch]);
   const canAutoAppend = !manualSearch && (isContainerFeed
     ? containerPage === 'ready' && !error
     : sourceHasMore && !sourceNeedsManualPage && !sourceError);
@@ -666,7 +556,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
         }
         // Re-observing a still-visible sentinel must not start another
         // network batch. Only leaving and re-entering rearms it.
-        if (!hasMoreToDisplay && isContainerFeed && autoPageUsed.current) return;
+        if (!hasMoreToDisplay && (!canAutoAppend || manualSearchRef.current || (isContainerFeed && autoPageUsed.current))) return;
         if (hasMoreToDisplay || !isContainerFeed) active = false;
         if (hasMoreToDisplay) setVisibleCount((prev) => prev + SNAP_PAGE_SIZE);
         else if (isContainerFeed) void loadNextContainer();
@@ -781,6 +671,11 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       return `${prev}${space}${formatted} `;
     });
   };
+
+  const openSnap = useCallback((snap: HivePost) => {
+    onBeforeOpenDetail?.();
+    navigate('/shorts/@' + snap.author + '/' + snap.permlink, { state: { snap } });
+  }, [onBeforeOpenDetail, navigate]);
 
   const filterActive = filterEnabled && (blockedWords.length > 0 || blockedAuthors.length > 0 || hiddenCount > 0);
   const refreshLoading = isContainerFeed ? loading : sourceLoading;
@@ -1065,16 +960,13 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
           <div className="min-w-0" key={`${snap.author}/${snap.permlink}`}>
             <ShortCard
               snap={snap}
-              discussionMap={discussionMap}
+              replyCount={getSnapReplyCount(snap)}
               currentUser={currentUser}
               onSelectAuthor={onSelectAuthor}
               onSelectTag={onSelectTag}
               onMuteAuthor={onAddAuthor}
-              isMuted={blockedAuthors.some((a) => a.toLowerCase() === snap.author.toLowerCase())}
-              onOpenDetail={(s) => {
-                onBeforeOpenDetail?.();
-                navigate(`/shorts/@${s.author}/${s.permlink}`, { state: { snap: s } });
-              }}
+              isMuted={isShortsAuthorBlocked(snap.author, blocklist)}
+              onOpenDetail={openSnap}
               onRequireLogin={onRequireLogin}
             />
           </div>
