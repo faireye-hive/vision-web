@@ -64,6 +64,105 @@ describe('Hive RPC failure handling', () => {
   });
 });
 
+describe('discussion recovery', () => {
+  const primary = 'https://api.hive.blog';
+  const alternate = 'https://api.deathwing.me';
+  const post = (author: string, permlink: string, children = 0, parent_author = '', parent_permlink = '') => ({
+    author, permlink, children, parent_author, parent_permlink, body: permlink, created: '2026-12-17T05:52:00',
+  });
+  const root = post('writer', 'article');
+  const one = post('reader-one', 'first', 0, 'writer', 'article');
+  const two = post('reader-two', 'second', 0, 'writer', 'article');
+  const nested = post('reader-two', 'nested', 0, 'reader-one', 'first');
+  const rootOnly = { 'writer/article': root };
+  function rpc(handler: (method: string, params: any, node: string) => unknown | Promise<unknown>) {
+    const fetchMock = vi.fn(async (url, init) => {
+      const { method, params } = JSON.parse(init.body);
+      return { ok: true, json: async () => ({ result: await handler(method, params, String(url)) }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('rechecks a cached zero-child thread when the article advertises a reply', async () => {
+    const { getDiscussion } = await import('./hiveApi');
+    const calls = rpc((method) => method === 'bridge.get_discussion' ? rootOnly : [one]);
+    await expect(getDiscussion('writer', 'article')).resolves.not.toHaveProperty('reader-one/first');
+    const complete = await getDiscussion('writer', 'article', false, { expectedChildren: 1 });
+    expect(complete['reader-one/first'].body).toBe('first');
+    expect(complete['writer/article'].replies).toEqual(['reader-one/first']);
+    expect(await getDiscussion('writer', 'article')).toEqual(complete);
+    expect(calls).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks direct and nested children across distinct nodes without trusting index pointers alone', async () => {
+    const { getDiscussion } = await import('./hiveApi');
+    const get = rpc((method, params, node) => {
+      if (method === 'bridge.get_discussion') return {
+        'writer/article': { ...root, children: 2 },
+        '#not-a-key': { ...one, children: 1 },
+      };
+      if (params[0] === 'reader-one') return node === alternate ? [nested] : [];
+      return [one];
+    });
+    const discussion = await getDiscussion('writer', 'article', true, { expectedChildren: 2 });
+    expect(discussion['writer/article'].replies).toEqual(['reader-one/first']);
+    expect(discussion['reader-one/first'].replies).toEqual(['reader-two/nested']);
+    expect(discussion['reader-two/nested'].parent_permlink).toBe('first');
+    expect(get.mock.calls.some(([node]) => node === alternate)).toBe(true);
+    expect(get.mock.calls.length).toBeLessThanOrEqual(8);
+  });
+
+  it('looks for the published permlink even when the old indexed count matches', async () => {
+    const { getDiscussion } = await import('./hiveApi');
+    const calls = rpc((method, params) => {
+      if (method === 'bridge.get_discussion') return { ...rootOnly, 'reader-one/first': one };
+      if (method === 'condenser_api.get_content' && params.join('/') === 'reader-two/second') return two;
+      return [];
+    });
+    const result = await getDiscussion('writer', 'article', true, { expectedChildren: 1, expectedReply: two });
+    expect(result['writer/article'].replies).toEqual(['reader-one/first', 'reader-two/second']);
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives the view partial verified replies without overwriting a complete cached thread', async () => {
+    const { getDiscussion, IncompleteDiscussionError, apiCache } = await import('./hiveApi');
+    const good = { ...rootOnly, 'reader-one/first': one, 'reader-two/second': two };
+    rpc(() => good);
+    await getDiscussion('writer', 'article');
+    const calls = rpc((method) => method === 'bridge.get_discussion'
+      ? { ...rootOnly, 'reader-one/first': one }
+      : [one, { ...two, parent_author: 'unrelated' }]);
+    const retry = getDiscussion('writer', 'article', true, { expectedChildren: 2 });
+    await expect(retry).rejects.toBeInstanceOf(IncompleteDiscussionError);
+    await expect(retry).rejects.toMatchObject({ partial: { 'reader-one/first': expect.anything() } });
+    await expect(retry).rejects.not.toHaveProperty('partial.reader-two/second');
+    await expect(getDiscussion('writer', 'article')).resolves.toHaveProperty('reader-two/second');
+    expect(apiCache.has('discussion:writer:article:v2')).toBe(true);
+    expect(calls.mock.calls.length).toBeLessThanOrEqual(8);
+  });
+
+  it('does not reuse a read that started before the exact thread was invalidated', async () => {
+    const { getDiscussion, invalidateDiscussionCache, apiCache } = await import('./hiveApi');
+    let finishOld!: (value: unknown) => void;
+    const stalled = new Promise(resolve => { finishOld = resolve; });
+    const fetchMock = rpc(() => stalled);
+    apiCache.set('post:writer:article:', root);
+    apiCache.set('post:writer:article-other:', root);
+    const first = getDiscussion('writer', 'article');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(primary);
+    invalidateDiscussionCache('writer', 'article');
+    expect(apiCache.has('post:writer:article:')).toBe(false);
+    expect(apiCache.has('post:writer:article-other:')).toBe(true);
+    rpc(() => ({ ...rootOnly, 'reader-one/first': one }));
+    const afterPost = await getDiscussion('writer', 'article', true, { expectedReply: one });
+    finishOld(rootOnly);
+    await first;
+    expect(afterPost).toHaveProperty('reader-one/first');
+    await expect(getDiscussion('writer', 'article')).resolves.toEqual(afterPost);
+  });
+});
+
 describe('RPC URL protocol validation', () => {
   it('rejects HTTP before a connectivity test or save in HTTPS pages', async () => {
     const { addCustomHiveNode, getHiveNodeUrlError, pingNode } = await import('./hiveApi');

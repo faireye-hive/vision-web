@@ -2,6 +2,7 @@ import { NsfwGate, usePostNsfw } from './NsfwGate';
 import { useI18n } from '../i18n/I18nContext';
 import { BlacklistFlair } from './BlacklistFlair';
 import { filterCommentTree } from '../utils/contentVisibility';
+import { makePublishedShortReply, mergePublishedShortReplies } from '../utils/shortsReplies';
 import { useAuth } from '../context/AuthContext';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -26,7 +27,7 @@ import {
   Languages,
   Loader2
 } from 'lucide-react';
-import { HivePost, getHiveAvatarUrl, getDiscussion } from '../services/hiveApi';
+import { HivePost, getHiveAvatarUrl, getDiscussion, IncompleteDiscussionError } from '../services/hiveApi';
 import { CurrentUser, KeychainService } from '../services/keychain';
 import { markdownToSafeHtml } from '../utils/sanitize';
 import {
@@ -40,10 +41,15 @@ import { VoteWeightDialog } from './VoteWeightDialog';
 import { translateMarkdown, POPULAR_TRANSLATION_LANGUAGES } from '../services/translationService';
 import { ShortTranslatorDropdown } from './ShortTranslatorDropdown';
 
+type ReplyIdentity = Pick<HivePost, 'author' | 'permlink'>;
+const INLINE_REPLY_DEPTH = 2;
+
 interface ShortDetailViewProps {
   snap: HivePost;
   initialDiscussionMap?: Record<string, HivePost>;
   onUpdateDiscussionMap?: (map: Record<string, HivePost>) => void;
+  recentReplies: HivePost[];
+  onReplyPublished: (reply: HivePost) => void;
   currentUser: CurrentUser | null;
   onBack: () => void;
   onSelectAuthor: (author: string) => void;
@@ -57,6 +63,8 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
   snap,
   initialDiscussionMap = {},
   onUpdateDiscussionMap,
+  recentReplies,
+  onReplyPublished,
   currentUser,
   onBack,
   onSelectAuthor,
@@ -66,7 +74,10 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
   blockedAuthors = []
 }) => {
   const { isMuted, mutedUsersLoading } = useAuth();
-  const [discussionMap, setDiscussionMap] = useState<Record<string, HivePost>>(initialDiscussionMap);
+  const [freshDiscussion, setFreshDiscussion] = useState<Record<string, HivePost>>({});
+  const discussionMap = useMemo(() => mergePublishedShortReplies(
+    { ...initialDiscussionMap, ...freshDiscussion }, recentReplies, currentUser?.username
+  ), [initialDiscussionMap, freshDiscussion, recentReplies, currentUser?.username]);
   const snapKey = `${snap.author}/${snap.permlink}`;
   const primary = usePostNsfw(snap);
   const refreshed = usePostNsfw(discussionMap[snapKey]);
@@ -74,7 +85,11 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
   const root = usePostNsfw(discussionMap[`${snap.root_author}/${snap.root_permlink}`]);
   const sensitive = primary.sensitive || refreshed.sensitive || parent.sensitive || root.sensitive;
   const pending = primary.pending || refreshed.pending || parent.pending || root.pending;
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(true);
+  const [discussionError, setDiscussionError] = useState('');
+  const request = useRef(0);
+  const active = useRef(false);
+  const publishLock = useRef(false);
 
   // Upvote state for main snap
   const [upvoted, setUpvoted] = useState(false);
@@ -87,6 +102,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
   const [mainReplyText, setMainReplyText] = useState('');
   const [mainReplying, setMainReplying] = useState(false);
   const [replyError, setReplyError] = useState<string | null>(null);
+  const [replyNotice, setReplyNotice] = useState('');
 
   // 3-dots menu state
   const [showMenu, setShowMenu] = useState(false);
@@ -122,45 +138,41 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
     setTranslatedBody(null);
   };
 
-  // Fetch full discussion specifically for this snap
-  const fetchFreshDiscussion = useCallback(async (forceRefresh = false) => {
+  // Opening the detail loads the active thread without relying on the feed's
+  // shallow snapshot. Do not poll; refresh once after submission and on retry.
+  const expectedChildren = Number(snap.children) || 0;
+  const fetchFreshDiscussion = useCallback(async (expectedReply?: ReplyIdentity) => {
+    if (!active.current) return;
+    const id = ++request.current;
     setIsRefreshing(true);
+    setDiscussionError('');
     try {
-      const directDiscussion = await getDiscussion(snap.author, snap.permlink, forceRefresh);
-      if (directDiscussion && Object.keys(directDiscussion).length > 0) {
-        setDiscussionMap((prev) => ({ ...prev, ...directDiscussion }));
-        if (onUpdateDiscussionMap) {
-          setTimeout(() => onUpdateDiscussionMap(directDiscussion), 0);
-        }
+      const rows = await getDiscussion(snap.author, snap.permlink, true, {
+        expectedChildren, expectedReply,
+      });
+      if (!active.current || id !== request.current) return;
+      setFreshDiscussion(previous => ({ ...previous, ...rows }));
+      onUpdateDiscussionMap?.(rows);
+    } catch (error) {
+      if (!active.current || id !== request.current) return;
+      if (error instanceof IncompleteDiscussionError) {
+        setFreshDiscussion(previous => ({ ...previous, ...error.partial }));
+        setDiscussionError('Some replies are not available yet.');
+      } else {
+        setDiscussionError('Could not load replies.');
       }
-    } catch (err) {
-      console.warn('Could not fetch fresh direct discussion for snap:', err);
     } finally {
-      setIsRefreshing(false);
+      if (active.current && id === request.current) setIsRefreshing(false);
     }
-  }, [snap.author, snap.permlink, onUpdateDiscussionMap]);
+  }, [snap.author, snap.permlink, expectedChildren, onUpdateDiscussionMap]);
 
-  // The feed only includes top-level Snaps. Fetch this Snap's full thread as
-  // soon as it opens so replies are present without requiring a manual refresh.
   useEffect(() => {
-    void fetchFreshDiscussion(true);
-    // fetchFreshDiscussion is tied to the current Snap; keep this request scoped
-    // to opening or switching threads, not parent renders from the map update.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snap.author, snap.permlink]);
+    active.current = true;
+    void fetchFreshDiscussion();
+    return () => { active.current = false; request.current++; };
+  }, [fetchFreshDiscussion]);
 
   const navigate = useNavigate();
-
-  // Cache snap itself into discussionMap so it is preserved when returning from children
-  useEffect(() => {
-    if (snap && snap.author && snap.permlink) {
-      const key = `${snap.author}/${snap.permlink}`;
-      setDiscussionMap((prev) => {
-        if (prev[key]) return prev;
-        return { ...prev, [key]: snap };
-      });
-    }
-  }, [snap]);
 
   // Reset local interactive state and scroll to top when changing snaps
   useEffect(() => {
@@ -221,27 +233,10 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
   };
 
   const handleOpenCommentAsSnap = useCallback((targetComment: HivePost) => {
-    // Cache current snap and targetComment into discussionMap for instantaneous navigation
-    const currentKey = `${snap.author}/${snap.permlink}`;
-    const targetKey = `${targetComment.author}/${targetComment.permlink}`;
-    setDiscussionMap((prev) => ({
-      ...prev,
-      [currentKey]: snap,
-      [targetKey]: targetComment
-    }));
-    if (onUpdateDiscussionMap) {
-      setTimeout(() => {
-        onUpdateDiscussionMap({
-          [currentKey]: snap,
-          [targetKey]: targetComment
-        });
-      }, 0);
-    }
-
     navigate(`/shorts/@${targetComment.author}/${targetComment.permlink}`, {
       state: { snap: targetComment }
     });
-  }, [snap, onUpdateDiscussionMap, navigate]);
+  }, [navigate]);
 
   const handleBackNavigation = useCallback(() => {
     // If this snap is a reply to another parent Snap, return directly to the parent Snap!
@@ -276,16 +271,16 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
     }
   };
 
-  const commentTree = useMemo(() => {
-    return filterCommentTree(buildCommentTree(snap.author, snap.permlink, discussionMap),
-      author => isMuted(author) || blockedAuthors.some(blocked => blocked.toLowerCase() === author.toLowerCase()));
-  }, [snap.author, snap.permlink, discussionMap, isMuted, blockedAuthors]);
-
-  const commentCount = useMemo(() => {
-    const countComments = (nodes: ThreadCommentNode[]): number =>
-      nodes.reduce((total, node) => total + 1 + countComments(node.replies), 0);
-    return countComments(commentTree);
-  }, [commentTree]);
+  const allComments = useMemo(() => buildCommentTree(snap.author, snap.permlink, discussionMap),
+    [snap.author, snap.permlink, discussionMap]);
+  const commentTree = useMemo(() => filterCommentTree(allComments,
+    author => isMuted(author) || blockedAuthors.some(blocked => blocked.toLowerCase() === author.toLowerCase())),
+    [allComments, isMuted, blockedAuthors]);
+  const countComments = (nodes: ThreadCommentNode[]): number =>
+    nodes.reduce((total, node) => total + 1 + countComments(node.replies), 0);
+  const commentCount = countComments(commentTree);
+  const pendingReadMessage = !isRefreshing && (discussionError ||
+    (countComments(allComments) < expectedChildren ? 'Some replies are not available yet.' : ''));
 
   const handleVote = () => {
     if (!currentUser) {
@@ -303,83 +298,46 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleSubmitMainReply = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mainReplyText.trim() || mainReplying) return;
-
+  const publishReply = async (parent: HivePost, body: string): Promise<string | null> => {
     if (!currentUser) {
-      if (onRequireLogin) onRequireLogin();
-      return;
+      onRequireLogin?.();
+      return 'Sign in with Hive Keychain to reply.';
     }
-
-    setMainReplying(true);
-    setReplyError(null);
-
-    const replyPermlink = `re-${snap.author.replace(/\./g, '')}-${Date.now().toString(36)}`;
+    if (publishLock.current) return 'Finish the current Keychain request before posting another reply.';
+    publishLock.current = true;
     try {
-      await KeychainService.postComment(
-        currentUser.username,
-        snap.author,
-        snap.permlink,
-        mainReplyText.trim()
-      );
-
-      const newPost: HivePost = {
-        post_id: Date.now(),
-        author: currentUser.username,
-        permlink: replyPermlink,
-        category: snap.category || 'shorts',
-        parent_author: snap.author,
-        parent_permlink: snap.permlink,
-        title: '',
-        body: mainReplyText.trim(),
-        json_metadata: { app: 'nebulosa/1.0' },
-        created: new Date().toISOString().replace(/\.\d{3}Z$/, ''),
-        depth: (snap.depth || 0) + 1,
-        children: 0,
-        net_rshares: 0,
-        payout: 0,
-        pending_payout_value: '0.000 HBD',
-        is_paidout: false,
-        author_reputation: 25,
-        replies: []
-      };
-
-      const newKey = `${currentUser.username}/${replyPermlink}`;
-      setDiscussionMap((prev) => ({
-        ...prev,
-        [newKey]: newPost
-      }));
-
-      setMainReplyText('');
-      setIsComposerExpanded(false);
-    } catch (err: any) {
-      console.error('Failed to post reply:', err);
-      setReplyError(err.message || 'Failed to broadcast reply with Keychain');
+      const result = await KeychainService.postComment(currentUser.username, parent.author, parent.permlink, body);
+      if (!result.success) return result.message || result.error || 'Keychain did not publish the reply.';
+      if (!result.permlink) return 'Could not verify the published reply. Refresh before trying again.';
+      const reply = makePublishedShortReply(currentUser.username, parent, body, result.permlink);
+      onReplyPublished(reply);
+      if (active.current) {
+        setReplyNotice('Reply published to Hive.');
+        void fetchFreshDiscussion({ author: reply.author, permlink: reply.permlink });
+      }
+      return null;
+    } catch {
+      return 'Could not publish the reply. Please check Keychain.';
     } finally {
-      setMainReplying(false);
+      publishLock.current = false;
     }
   };
 
-  const handleAddChildReply = (parentAuthor: string, parentPermlink: string, newReply: HivePost) => {
-    const newKey = `${newReply.author}/${newReply.permlink}`;
-    setDiscussionMap((prev) => {
-      const parentKey = `${parentAuthor}/${parentPermlink}`;
-      const parentPost = prev[parentKey];
-      const updatedParent = parentPost
-        ? {
-            ...parentPost,
-            children: (parentPost.children || 0) + 1,
-            replies: [...(parentPost.replies || []), newKey]
-          }
-        : undefined;
-
-      return {
-        ...prev,
-        [newKey]: newReply,
-        ...(updatedParent ? { [parentKey]: updatedParent } : {})
-      };
-    });
+  const handleSubmitMainReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = mainReplyText.trim();
+    if (!text || mainReplying) return;
+    setMainReplying(true);
+    setReplyError(null);
+    setReplyNotice('');
+    try {
+      const error = await publishReply(snap, text);
+      if (error) { setReplyError(error); return; }
+      setMainReplyText('');
+      setIsComposerExpanded(false);
+    } finally {
+      setMainReplying(false);
+    }
   };
 
   const avatarUrl = getHiveAvatarUrl(snap.author, 'small');
@@ -423,7 +381,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
 
           <div className="flex items-center gap-1 sm:gap-2">
             <button
-              onClick={() => fetchFreshDiscussion(true)}
+              onClick={() => void fetchFreshDiscussion()}
               disabled={isRefreshing}
               className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer"
               title="Refresh discussion"
@@ -639,28 +597,31 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
               </span>
             </div>
 
+            {replyNotice && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-400">{replyNotice}</p>}
+            {pendingReadMessage && <div role="status" className="rounded-xl border border-slate-200 p-3 text-sm text-slate-600 dark:border-slate-700 dark:text-slate-300">
+              {pendingReadMessage}{' '}
+              <button type="button" className="font-semibold text-blue-600 underline dark:text-blue-400" onClick={() => void fetchFreshDiscussion()}>Retry</button>
+            </div>}
             {commentTree.length > 0 ? (
               <div className="-mx-2 sm:mx-0 sm:space-y-4">
-                {commentTree
-                  .filter((node) => !blockedAuthors.some((a) => a.toLowerCase() === node.comment.author.toLowerCase()))
-                  .map((node) => (
+                {commentTree.map((node) => (
                     <ThreadCommentItem
                       key={`${node.comment.author}-${node.comment.permlink}`}
                       node={node}
                       currentUser={currentUser}
                       onSelectAuthor={onSelectAuthor}
                       onRequireLogin={onRequireLogin}
-                      onAddChildReply={handleAddChildReply}
+                      publishReply={publishReply}
                       onOpenAsSnap={handleOpenCommentAsSnap}
                       onMuteAuthor={onMuteAuthor}
                     />
                   ))}
               </div>
-            ) : (
+            ) : !pendingReadMessage && (
               <div className="py-10 text-center bg-slate-50/50 dark:bg-slate-800/30 rounded-2xl border border-neutral-200 dark:border-neutral-700">
                 <MessageCircle className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700 mb-2" />
                 <p className="text-slate-400 font-medium text-xs sm:text-sm">
-                  {isRefreshing ? 'Loading replies…' : 'No comments yet. Be the first to reply!'}
+                  {isRefreshing ? 'Loading replies…' : allComments.length ? 'No visible replies.' : 'No comments yet. Be the first to reply!'}
                 </p>
               </div>
             )}
@@ -733,7 +694,7 @@ export const ShortDetailView: React.FC<ShortDetailViewProps> = ({
               {replyError && (
                 <div className="flex items-center gap-1.5 text-xs text-rose-500 px-1">
                   <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>{replyError}</span>
+                  <span role="alert">{replyError}</span>
                 </div>
               )}
 
@@ -783,7 +744,8 @@ interface ThreadCommentItemProps {
   currentUser: CurrentUser | null;
   onSelectAuthor: (author: string) => void;
   onRequireLogin?: () => void;
-  onAddChildReply: (parentAuthor: string, parentPermlink: string, newReply: HivePost) => void;
+  publishReply: (parent: HivePost, body: string) => Promise<string | null>;
+  depth?: number;
   onOpenAsSnap: (comment: HivePost) => void;
   onMuteAuthor?: (author: string) => void;
 }
@@ -793,7 +755,8 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
   currentUser,
   onSelectAuthor,
   onRequireLogin,
-  onAddChildReply,
+  publishReply,
+  depth = 0,
   onOpenAsSnap,
   onMuteAuthor
 }) => {
@@ -801,6 +764,7 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
   const labels = usePostNsfw(comment);
   const [showReplyBox, setShowReplyBox] = useState(false);
   const [replyText, setReplyText] = useState('');
+  const [replyError, setReplyError] = useState('');
   const [submittingReply, setSubmittingReply] = useState(false);
 
   const [upvoted, setUpvoted] = useState(false);
@@ -909,36 +873,15 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
 
   const handleReplySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyText.trim() || submittingReply || !currentUser) return;
+    const text = replyText.trim();
+    if (!text || submittingReply) return;
     setSubmittingReply(true);
-    const newPermlink = `re-${comment.author.replace(/\./g, '')}-${Date.now().toString(36)}`;
+    setReplyError('');
     try {
-      await KeychainService.postComment(currentUser.username, comment.author, comment.permlink, replyText.trim());
-      const createdPost: HivePost = {
-        post_id: Date.now(),
-        author: currentUser.username,
-        permlink: newPermlink,
-        category: comment.category || 'shorts',
-        parent_author: comment.author,
-        parent_permlink: comment.permlink,
-        title: '',
-        body: replyText.trim(),
-        json_metadata: { app: 'nebulosa/1.0' },
-        created: new Date().toISOString(),
-        depth: (comment.depth || 0) + 1,
-        children: 0,
-        net_rshares: 0,
-        payout: 0,
-        pending_payout_value: '0.000 HBD',
-        is_paidout: false,
-        author_reputation: 25,
-        replies: []
-      };
-      onAddChildReply(comment.author, comment.permlink, createdPost);
+      const error = await publishReply(comment, text);
+      if (error) { setReplyError(error); return; }
       setReplyText('');
       setShowReplyBox(false);
-    } catch {
-      // keychain handles error messaging
     } finally {
       setSubmittingReply(false);
     }
@@ -947,8 +890,10 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
   const repliesCount = Math.max(replies.length, comment.children || 0);
 
   return (
-    <div
+    <div data-short-reply={`${comment.author}/${comment.permlink}`}>
+      <div
       onClick={(e) => {
+        e.stopPropagation();
         const target = e.target as HTMLElement;
         if (target.closest('button, a, input, textarea, [role="button"]')) return;
         onOpenAsSnap(comment);
@@ -989,23 +934,6 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
           </div>
 
           <div className="flex items-center gap-1">
-            {repliesCount > 0 && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenAsSnap(comment);
-                }}
-                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition cursor-pointer p-1 flex items-center gap-1"
-                title="Open thread"
-              >
-                <span className="font-medium text-[11px]">
-                  View thread
-                </span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-
             {/* Comment 3-dots Menu */}
             <div className="relative">
               <button
@@ -1154,6 +1082,9 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              if (depth >= INLINE_REPLY_DEPTH) { onOpenAsSnap(comment); return; }
+              if (!currentUser) { onRequireLogin?.(); return; }
+              setReplyError('');
               setShowReplyBox(!showReplyBox);
             }}
             className="flex items-center gap-1 text-xs font-semibold text-slate-400 hover:text-blue-600 transition cursor-pointer"
@@ -1212,6 +1143,8 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
             className="mt-2.5 flex gap-2 animate-in fade-in duration-150"
           >
             <input
+              aria-label={`Reply to @${comment.author}`}
+              disabled={submittingReply}
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
               placeholder="Write a reply..."
@@ -1223,10 +1156,12 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
               disabled={!replyText.trim() || submittingReply}
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-xl font-semibold text-xs cursor-pointer shadow-sm"
             >
-              Send
+              {submittingReply ? 'Sending…' : 'Send'}
             </button>
           </form>
         )}
+
+        {replyError && <p role="alert" className="mt-2 break-words text-xs text-rose-700 dark:text-rose-400">{replyError}</p>}
 
         <VoteWeightDialog
           open={voteOpen}
@@ -1239,6 +1174,24 @@ const ThreadCommentItem: React.FC<ThreadCommentItemProps> = ({
           }}
         />
       </div>
+      </div>
+      {replies.length > 0 && depth < INLINE_REPLY_DEPTH && (
+        <div className="ml-2 border-l border-slate-200 pl-2 dark:border-slate-700 sm:ml-4 sm:space-y-2 sm:pl-3 sm:pt-2">
+          {replies.map(child => (
+            <ThreadCommentItem
+              key={`${child.comment.author}/${child.comment.permlink}`}
+              node={child}
+              depth={depth + 1}
+              currentUser={currentUser}
+              onSelectAuthor={onSelectAuthor}
+              onRequireLogin={onRequireLogin}
+              publishReply={publishReply}
+              onOpenAsSnap={onOpenAsSnap}
+              onMuteAuthor={onMuteAuthor}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 };

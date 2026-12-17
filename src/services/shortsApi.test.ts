@@ -28,7 +28,7 @@ describe('Shorts pagination', () => {
     vi.mocked(getDiscussion).mockResolvedValueOnce({});
     const page = await loadRepliesToAccount(account, 2, false, cursor);
     expect(getDiscussion).toHaveBeenCalledTimes(1);
-    expect(getDiscussion).toHaveBeenCalledWith(account, 'older', false);
+    expect(getDiscussion).toHaveBeenCalledWith(account, 'older', false, { expectedChildren: older.children });
     expect(page).toMatchObject({ hasMore: true, nextCursor: { author: account, permlink: 'older' } });
   });
 

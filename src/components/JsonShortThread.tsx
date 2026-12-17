@@ -47,8 +47,8 @@ export function JsonShortThread(props: Props) {
   if (hidden(thread.root.actor)) return null;
   const focused = focus && thread.contents.get(focus);
   const main = expanded && focused ? focused : thread.root;
-  const visibleCount = () => {
-    const queue = [...(thread.replies.get(key) || [])]; let count = 0;
+  const visibleCount = (parentKey: string) => {
+    const queue = [...(thread.replies.get(parentKey) || [])]; let count = 0;
     while (queue.length) { const node = queue.pop()!; if (hidden(node.actor)) continue; count++; queue.push(...(thread.replies.get(snapRefKey(contentRef(node))) || [])); }
     return count;
   };
@@ -72,7 +72,7 @@ export function JsonShortThread(props: Props) {
       <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-slate-100 pt-2 text-slate-500 dark:border-slate-800">
         <button disabled={busy || loading || !!error} aria-pressed={mine === 1} aria-label={`Like snap by @${content.actor}`} onClick={() => vote(ref, mine === 1 ? 0 : 1)} className={`${control} ${mine === 1 ? 'text-rose-500' : ''}`}><Heart className={`h-4 w-4 ${mine === 1 ? 'fill-current' : ''}`} />{votes.filter(([, value]) => value === 1).length}</button>
         <button disabled={busy || loading || !!error} aria-pressed={mine === -1} aria-label={`Dislike snap by @${content.actor}`} onClick={() => vote(ref, mine === -1 ? 0 : -1)} className={`${control} ${mine === -1 ? 'text-amber-600' : ''}`}><ThumbsDown className="h-4 w-4" />{votes.filter(([, value]) => value === -1).length}</button>
-        <button disabled={busy || loading || !!error} onClick={() => { if (!expanded) onOpen(); else { setReplyTo(ref); setReply(''); setNotice(''); } }} className={control}><MessageCircle className="h-4 w-4" />{!depth ? visibleCount() : children.length}<span>Reply</span></button>
+        <button disabled={busy || loading || !!error} onClick={() => { if (!expanded) onOpen(); else { setReplyTo(ref); setReply(''); setNotice(''); } }} className={control}><MessageCircle className="h-4 w-4" />{!depth ? visibleCount(refKey) : children.length}<span>Reply</span></button>
         {refKey === key && <button disabled={busy || loading || !!error || !!viewer && thread.resnaps.has(viewer)} aria-pressed={!!viewer && thread.resnaps.has(viewer)} onClick={() => onResnap(ref)} className={control}><Repeat2 className="h-4 w-4" />{thread.resnaps.size}<span>{viewer && thread.resnaps.has(viewer) ? 'Resnapped' : 'Resnap'}</span></button>}
         {!depth && <button onClick={onShare} className={`${control} ml-auto`} aria-label="Share snap"><Share2 className="h-4 w-4" /></button>}
       </div>

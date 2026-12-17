@@ -368,6 +368,7 @@ export async function fetchWithCache<T>(
     bypassCache?: boolean;
     forceRefresh?: boolean;
     persistent?: boolean;
+    allowStaleOnError?: boolean;
   }
 ): Promise<T> {
   const bypass = options?.bypassCache || options?.forceRefresh;
@@ -394,7 +395,7 @@ export async function fetchWithCache<T>(
       return fresh;
     } catch (err) {
       // Explicit refresh is also used to verify roles before signing operations.
-      const stale = bypass ? null : apiCache.getStale<T>(cacheKey);
+      const stale = bypass || options?.allowStaleOnError === false ? null : apiCache.getStale<T>(cacheKey);
       if (stale !== null && stale !== undefined) {
         console.warn(`[fetchWithCache] fetch failed for ${cacheKey}, returning stale cache fallback:`, err);
         return stale;

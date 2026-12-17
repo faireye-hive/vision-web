@@ -7,6 +7,9 @@ export { getPostThumbnail } from '../utils/postImages';
 import { getSmartAccountsActivity, noteAccountActivity } from './accountsCache';
 import { getHiveAvatarUrl, resolveHiveAvatarUrl } from '../utils/hiveAvatar';
 import { fetchJsonWithTimeout } from './http';
+import { discussionMatches, IncompleteDiscussionError, readDiscussion, type DiscussionMap, type DiscussionReadOptions } from './discussion';
+
+export { IncompleteDiscussionError, type DiscussionReadOptions };
 
 export { apiCache, CACHE_TTL };
 export { getHiveAvatarUrl, resolveHiveAvatarUrl };
@@ -551,43 +554,49 @@ export function getCachedRankedPosts(
 }
 
 /**
- * Fetch the full discussion (root post + flattened comment tree).
- *
- * The `observer` argument is kept so existing call sites compile, but it is
- * not sent. Hivemind's `bridge.get_discussion` joins the observer's mute and
- * blacklist lists inside the recursive query. For some accounts that join
- * returns an empty thread or errors, even though the same post loads with
- * no observer. The in-app mute list (`contentFilter`) is separate and still
- * applies on the client.
+ * Fetch the root and reachable descendants. Hivemind observers can produce
+ * partial threads, so the old observer string is accepted but never sent.
  */
 export async function getDiscussion(
   author: string,
   permlink: string,
-  forceRefresh: boolean = false,
-  _observer: string = ''
-): Promise<Record<string, HivePost>> {
-  const cleanAuthor = author.replace(/^@/, '').trim().toLowerCase();
-  const cleanPermlink = permlink.trim();
-  const cacheKey = `discussion:${cleanAuthor}:${cleanPermlink}`;
+  forceRefresh = false,
+  readOptions: DiscussionReadOptions | string = {}
+): Promise<DiscussionMap> {
+  const root = { author: author.replace(/^@/, '').trim().toLowerCase(), permlink: permlink.trim() };
+  const options = typeof readOptions === 'string' ? {} : readOptions;
+  const cacheKey = `discussion:${root.author}:${root.permlink}:v2`;
+  const cached = apiCache.getStale<DiscussionMap>(cacheKey);
+  const refresh = forceRefresh || !!options.expectedReply ||
+    Boolean(cached && !discussionMatches(cached, root, options));
 
-  return fetchWithCache(
-    cacheKey,
-    async () => {
-      const result = await hiveRpcCall<Record<string, HivePost>>(
-        'bridge.get_discussion',
-        { author: cleanAuthor, permlink: cleanPermlink },
-        getActiveNode(),
-        20000
-      );
-      // An empty map is a failed read, not a post with no replies. Caching it
-      // made the next visit look like the thread did not exist.
-      if (!result || Object.keys(result).length === 0) {
-        throw new Error(`Empty discussion for ${cleanAuthor}/${cleanPermlink}`);
-      }
-      return result;
-    },
-    { ttl: CACHE_TTL.DISCUSSION, forceRefresh }
-  );
+  const load = () => {
+    const preferred = getActiveNode();
+    const nodes = [preferred, ...DEFAULT_HIVE_NODES.filter(node => node !== preferred)].slice(0, 2);
+    return readDiscussion(root, nodes, async (node, method, params, timeout) => {
+      // Use the exact node with a bounded deadline. Generic RPC failover
+      // treats successful-but-stale responses as complete and may share an
+      // in-flight request that began before a Keychain write.
+      const json = await fetchJsonWithTimeout<{ result?: unknown; error?: unknown }>(node, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      }, timeout);
+      if (json.error) throw new Error('Hive discussion RPC failed');
+      return json.result;
+    }, options, refresh);
+  };
+
+  const result = await fetchWithCache(cacheKey, load, {
+    ttl: CACHE_TTL.DISCUSSION,
+    forceRefresh: refresh,
+    allowStaleOnError: false,
+  });
+  // Concurrent consumers can share a request made with weaker hints. Recheck
+  // this caller's own count/permlink before displaying the returned thread.
+  if (!discussionMatches(result, root, options)) return load();
+  return result;
 }
 
 /**
@@ -599,7 +608,7 @@ export function invalidateDiscussionCache(author: string, permlink: string, _obs
   const cleanPermlink = permlink.trim();
   const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   apiCache.invalidatePattern(
-    new RegExp(`^discussion:${escapeRegExp(cleanAuthor)}:${escapeRegExp(cleanPermlink)}(?::|$)`)
+    new RegExp(`^(?:discussion|post):${escapeRegExp(cleanAuthor)}:${escapeRegExp(cleanPermlink)}(?::|$)`)
   );
 }
 
